@@ -7,6 +7,12 @@
 #include <string>
 #include <vector>
 
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
 #include "TH1D.h"
 #include "TH2D.h"
 #include "TFile.h"
@@ -27,7 +33,19 @@ struct FitRangeScanConfig {
     double fitMaxHigh;
     double fitMaxStep;
 
+    double pValueMin;
+    double chi2NDFTarget;
+
     const char* outDir;
+};
+
+struct BestFitRange {
+    double binLow;
+    double binHigh;
+    double fitMin;
+    double fitMax;
+    double pValue;
+    double chi2NDF;
 };
 
 struct FitRangeScanPoint {
@@ -361,4 +379,110 @@ inline void fitRangeScanHistogram(
     delete hAlpha;
 }
 
+inline BestFitRange findBestFitBin(
+    TH1D* hist,
+    const FitRangeScanConfig& cfg,
+    const FitInit& fitInit,
+    const char* subtitle,
+    std::vector<FitRangeScanPoint>* scanPoints = nullptr,
+    double binLow = std::numeric_limits<double>::quiet_NaN(),
+    double binHigh = std::numeric_limits<double>::quiet_NaN()
+) {
+    if (!hist) {
+        std::cerr << "ERROR: Null histogram passed to fitRangeScanHistogram\n";
+        return BestFitRange{};
+    }
+
+    const FitModelConfig fitCfg = getFitModelConfig(cfg.fitType);
+
+    const Double_t pValueMin = cfg.pValueMin;
+    const Double_t chi2NDFTarget = cfg.chi2NDFTarget;
+
+    Double_t currentChi2 = std::numeric_limits<double>::quiet_NaN();
+    Double_t currentpValue = std::numeric_limits<double>::quiet_NaN();
+    Double_t bestChi2 = std::numeric_limits<double>::quiet_NaN();
+    Double_t bestpValue = std::numeric_limits<double>::quiet_NaN();
+    Int_t currentNDF = 0;
+    Int_t bestNDF = 0;
+
+    double currentFitMin, currentFitMax, bestFitMin, bestFitMax;
+
+    int nBinsMin =
+        std::ceil((cfg.fitMinHigh - cfg.fitMinLow) / cfg.fitMinStep);
+
+    int nBinsMax =
+        std::ceil((cfg.fitMaxHigh - cfg.fitMaxLow) / cfg.fitMaxStep);
+
+
+    for (double fitMin = cfg.fitMinLow;
+         fitMin <= cfg.fitMinHigh;
+         fitMin += cfg.fitMinStep) {
+
+        for (double fitMax = cfg.fitMaxLow;
+             fitMax <= cfg.fitMaxHigh;
+             fitMax += cfg.fitMaxStep) {
+
+            if (fitMax <= fitMin) continue;
+
+            TFitResultPtr res;
+            TF1* f = nullptr;
+
+            try {
+                f = fitHistogram(
+                    hist,
+                    &res,
+                    cfg.fitType,
+                    fitInit,
+                    fitMin,
+                    fitMax
+                );
+            } catch (...) {
+                continue;
+            }
+
+            Double_t chi2 = res->Chi2();
+            Int_t ndf = res->Ndf();
+            Double_t p_value = TMath::Prob(chi2, ndf);
+
+            if (p_value < pValueMin) {
+                continue;
+            }
+
+            if (std::abs(chi2 / ndf - chi2NDFTarget) < std::abs(bestChi2 / bestNDF - chi2NDFTarget)) {
+                bestChi2 = chi2;
+                bestNDF = ndf;
+                bestpValue = p_value;
+                bestFitMin = fitMin;
+                bestFitMax = fitMax;
+            }
+
+            delete f;
+        }
+    }
+
+    return BestFitRange{
+        bestFitMin,
+        bestFitMax,
+        bestpValue,
+        bestChi2 / bestNDF,
+        binLow,
+        binHigh
+    };
+} 
+
+void saveBestFit(
+    const BestFitRange& bestFit,
+    const char* outDir,
+    const char* fitTypeName,
+    const char* subtitle
+){
+    std::ofstream outFile(Form("%s/best_fit_range_%s.txt", outDir, fitTypeName));
+    outFile << "Best fit range for " << fitTypeName << ":\n";
+    outFile << "Bin: " << bestFit.binLow << " GeV" << " - " << bestFit.binHigh << " GeV\n";
+    outFile << "Fit min: " << bestFit.fitMin << " GeV\n";
+    outFile << "Fit max: " << bestFit.fitMax << " GeV\n";
+    outFile << "p-value: " << bestFit.pValue << "\n";
+    outFile << "Chi2/NDF: " << bestFit.chi2NDF << "\n";
+    outFile.close();
+}
 #endif
