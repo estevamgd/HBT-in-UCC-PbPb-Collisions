@@ -141,7 +141,9 @@ void doubleRatioFit(ControlVar selectedControlVar,
                     double plotYMin = 0.0, double plotYMax = 2.1,
                     const FitRangeScanConfig* scanCfgSR = nullptr,
                     const FitRangeScanConfig* scanCfgDR = nullptr,
-                    const char* fileName = nullptr)
+                    const char* fileName = nullptr,
+                    std::vector<FitRangeScanPoint>* scanPointsSR = nullptr,
+                    std::vector<FitRangeScanPoint>* scanPointsDR = nullptr)
 {
     const char* qmodename = (mode == qMode::QINV) ? "qinv" : "qlcms";
     const char* selectionVarName = getSelVarName(selectedControlVar);
@@ -200,7 +202,10 @@ void doubleRatioFit(ControlVar selectedControlVar,
                     singleRatio,
                     *scanCfgSR,
                     m.second,
-                    subtitleSR
+                    subtitleSR,
+                    scanPointsSR,
+                    bin_low,
+                    bin_high
                 );
                 break;
             }
@@ -295,7 +300,10 @@ void doubleRatioFit(ControlVar selectedControlVar,
                     doubleRatio,
                     *scanCfgDR,
                     m.second,
-                    subtitleDR
+                    subtitleDR,
+                    scanPointsDR,
+                    bin_low,
+                    bin_high
                 );
                 break;
             }
@@ -326,7 +334,9 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
                     double plotYMin = 0.0, double plotYMax = 2.1,
                     const FitRangeScanConfig* scanCfgSR = nullptr,
                     const FitRangeScanConfig* scanCfgDR = nullptr,
-                    const char* fileName = nullptr)
+                    const char* fileName = nullptr,
+                    std::vector<FitRangeScanPoint>* scanPointsSR = nullptr,
+                    std::vector<FitRangeScanPoint>* scanPointsDR = nullptr)
 {   
     const char* qmodename = (mode == qMode::QINV) ? "qinv" : "qlcms";
     const char* selectionVarName = getSelVarName(selectedControlVar);
@@ -385,7 +395,10 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
                     singleRatio,
                     *scanCfgSR,
                     m.second,
-                    subtitleSR
+                    subtitleSR,
+                    scanPointsSR,
+                    bin_low,
+                    bin_high
                 );
                 break;
             }
@@ -480,7 +493,10 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
                     doubleRatio,
                     *scanCfgDR,
                     m.second,
-                    subtitleDR
+                    subtitleDR,
+                    scanPointsDR,
+                    bin_low,
+                    bin_high
                 );
                 break;
             }

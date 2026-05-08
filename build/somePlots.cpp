@@ -104,7 +104,7 @@ void plot_zdc_vs_hf(std::string input_file) {
     ROOT::EnableImplicitMT();
     ROOT::RDataFrame df("demo/TreeMBUCC", input_file);
 
-    //auto df_filtered = df.Filter("HLT_HIMinBiasHfOrBSC_v1 == 1", "Trigger UCC"); // HLT_HIUCC010_v2 HLT_HIUCC015_v2 HLT_HIMinBiasHfOrBSC_v1
+    auto df_filtered = df.Filter("HLT_HIMinBiasHfOrBSC_v1 == 1", "Trigger UCC"); // HLT_HIUCC010_v2 HLT_HIUCC015_v2 HLT_HIMinBiasHfOrBSC_v1
 
     std::string nome_HF = "HFsumET";
     std::string nome_ZDC = "zdcSum";
@@ -289,8 +289,8 @@ int main() {
     // to run use:
     // ./somePlots
     std::string input_file = "data/merged_2760PbPbMB_pixeltracks_UCC_skim.root";
-    plot_zdc_vs_hf(input_file);
-    plot_hf_comparison_cms_style(input_file);
+    plot_zdc_vs_hf(input_file); 
+    //plot_hf_comparison_cms_style(input_file);
 
     //qinvqlcmsPlot(0.0, 0.1, 0.9, 2.1);
 

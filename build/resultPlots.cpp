@@ -1,8 +1,512 @@
 #include "../include/ratiosAndFits.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
 #include <TCanvas.h>
 #include <TGraphErrors.h>
 #include <TLegend.h>
 #include <TH1F.h>
+#include <TLine.h>
+#include <TLatex.h>
+
+enum class RangeScanPlotParam {
+    R,
+    Lambda,
+    Alpha
+};
+
+const char* rangeScanParamName(RangeScanPlotParam param)
+{
+    switch (param) {
+        case RangeScanPlotParam::R: return "R";
+        case RangeScanPlotParam::Lambda: return "Lambda";
+        case RangeScanPlotParam::Alpha: return "Alpha";
+    }
+
+    return "";
+}
+
+const char* rangeScanParamAxisTitle(RangeScanPlotParam param)
+{
+    switch (param) {
+        case RangeScanPlotParam::R: return "R [fm]";
+        case RangeScanPlotParam::Lambda: return "#lambda";
+        case RangeScanPlotParam::Alpha: return "#alpha";
+    }
+
+    return "";
+}
+
+double rangeScanParamValue(const FitRangeScanPoint& point,
+                           RangeScanPlotParam param)
+{
+    switch (param) {
+        case RangeScanPlotParam::R: return point.R;
+        case RangeScanPlotParam::Lambda: return point.lambda;
+        case RangeScanPlotParam::Alpha: return point.alpha;
+    }
+
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+double rangeScanParamError(const FitRangeScanPoint& point,
+                           RangeScanPlotParam param)
+{
+    switch (param) {
+        case RangeScanPlotParam::R: return point.RErr;
+        case RangeScanPlotParam::Lambda: return point.lambdaErr;
+        case RangeScanPlotParam::Alpha: return point.alphaErr;
+    }
+
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+TGraphErrors* buildRangeScanCloudGraph(
+    const std::vector<FitRangeScanPoint>& points,
+    const double bins[],
+    size_t numBins,
+    double minPValue,
+    RangeScanPlotParam param,
+    const char* graphName,
+    double& yMin,
+    double& yMax)
+{
+    std::vector<double> x;
+    std::vector<double> xErr;
+    std::vector<double> y;
+    std::vector<double> yErr;
+
+    yMin = std::numeric_limits<double>::infinity();
+    yMax = -std::numeric_limits<double>::infinity();
+
+    for (size_t i = 0; i + 1 < numBins; ++i) {
+        std::vector<const FitRangeScanPoint*> selected;
+        for (const auto& point : points) {
+            const double value = rangeScanParamValue(point, param);
+            const double error = rangeScanParamError(point, param);
+
+            if (std::abs(point.binLow - bins[i]) > 1e-6 ||
+                std::abs(point.binHigh - bins[i + 1]) > 1e-6 ||
+                point.pValue <= minPValue ||
+                !std::isfinite(value) ||
+                !std::isfinite(error)) {
+                continue;
+            }
+
+            selected.push_back(&point);
+        }
+
+        const double width = bins[i + 1] - bins[i];
+        for (size_t j = 0; j < selected.size(); ++j) {
+            const FitRangeScanPoint& point = *selected[j];
+            const double value = rangeScanParamValue(point, param);
+            const double error = rangeScanParamError(point, param);
+            const double fraction = (j + 1.0) / (selected.size() + 1.0);
+
+            x.push_back(bins[i] + fraction * width);
+            xErr.push_back(0.0);
+            y.push_back(value);
+            yErr.push_back(error);
+
+            yMin = std::min(yMin, value - error);
+            yMax = std::max(yMax, value + error);
+        }
+    }
+
+    TGraphErrors* graph = new TGraphErrors(
+        static_cast<int>(x.size()),
+        x.empty() ? nullptr : x.data(),
+        y.empty() ? nullptr : y.data(),
+        xErr.empty() ? nullptr : xErr.data(),
+        yErr.empty() ? nullptr : yErr.data()
+    );
+    graph->SetName(graphName);
+    return graph;
+}
+
+struct PValueCloudSummary {
+    int total = 0;
+    int belowOrEqual005 = 0;
+    double min = std::numeric_limits<double>::infinity();
+    double max = -std::numeric_limits<double>::infinity();
+};
+
+TGraphErrors* buildRangeScanPValueCloudGraph(
+    const std::vector<FitRangeScanPoint>& points,
+    const double bins[],
+    size_t numBins,
+    const char* graphName,
+    PValueCloudSummary& summary)
+{
+    std::vector<double> x;
+    std::vector<double> xErr;
+    std::vector<double> y;
+    std::vector<double> yErr;
+
+    for (size_t i = 0; i + 1 < numBins; ++i) {
+        std::vector<const FitRangeScanPoint*> selected;
+        for (const auto& point : points) {
+            if (std::abs(point.binLow - bins[i]) > 1e-6 ||
+                std::abs(point.binHigh - bins[i + 1]) > 1e-6 ||
+                !std::isfinite(point.pValue)) {
+                continue;
+            }
+
+            selected.push_back(&point);
+        }
+
+        const double width = bins[i + 1] - bins[i];
+        for (size_t j = 0; j < selected.size(); ++j) {
+            const FitRangeScanPoint& point = *selected[j];
+            const double fraction = (j + 1.0) / (selected.size() + 1.0);
+
+            x.push_back(bins[i] + fraction * width);
+            xErr.push_back(0.0);
+            y.push_back(point.pValue);
+            yErr.push_back(0.0);
+
+            summary.total++;
+            if (point.pValue <= 0.05) {
+                summary.belowOrEqual005++;
+            }
+            summary.min = std::min(summary.min, point.pValue);
+            summary.max = std::max(summary.max, point.pValue);
+        }
+    }
+
+    TGraphErrors* graph = new TGraphErrors(
+        static_cast<int>(x.size()),
+        x.empty() ? nullptr : x.data(),
+        y.empty() ? nullptr : y.data(),
+        xErr.empty() ? nullptr : xErr.data(),
+        yErr.empty() ? nullptr : yErr.data()
+    );
+    graph->SetName(graphName);
+    return graph;
+}
+
+void drawRangeScanPValueCloudCanvas(TCanvas* canvas,
+                                    TGraphErrors* graph,
+                                    const double bins[],
+                                    size_t numBins,
+                                    const FitRangeScanConfig& scanCfg,
+                                    const char* ratioLabel,
+                                    const char* ratioKey,
+                                    const PValueCloudSummary& summary)
+{
+    canvas->cd();
+    canvas->SetTopMargin(0.10);
+    canvas->SetBottomMargin(0.12);
+    canvas->SetLeftMargin(0.12);
+
+    const double xMin = bins[0];
+    const double xMax = bins[numBins - 1];
+
+    TH1F* frame = new TH1F(
+        Form("frame_%s_pvalue_%s", ratioKey, getFitModelConfig(scanCfg.fitType).name),
+        "",
+        100,
+        xMin,
+        xMax
+    );
+    frame->SetStats(0);
+    frame->GetXaxis()->SetTitle("HFSUMET");
+    frame->GetYaxis()->SetTitle("p-value");
+    frame->GetYaxis()->SetRangeUser(0.0, 1.05);
+    frame->Draw();
+
+    for (size_t i = 1; i + 1 < numBins; ++i) {
+        TLine* line = new TLine(bins[i], 0.0, bins[i], 1.05);
+        line->SetLineColor(kGray + 1);
+        line->SetLineStyle(kDashed);
+        line->Draw("SAME");
+    }
+
+    TLine* p005 = new TLine(xMin, 0.05, xMax, 0.05);
+    p005->SetLineColor(kRed + 1);
+    p005->SetLineStyle(kDashed);
+    p005->SetLineWidth(2);
+    p005->Draw("SAME");
+
+    graph->SetMarkerStyle(20);
+    graph->SetMarkerSize(0.32);
+    graph->SetMarkerColor(kBlue + 1);
+    graph->SetLineColor(kBlue + 1);
+    graph->Draw("P SAME");
+
+    const FitModelConfig fitCfg = getFitModelConfig(scanCfg.fitType);
+    TLegend* legend = new TLegend(0.52, 0.68, 0.90, 0.88);
+    legend->SetBorderSize(0);
+    legend->SetFillStyle(0);
+    legend->SetTextSize(0.024);
+    legend->AddEntry(graph, "All valid fit ranges", "p");
+    legend->AddEntry(p005, "p-value = 0.05", "l");
+    legend->AddEntry((TObject*)0, Form("Fit: %s", fitCfg.displayName), "");
+    legend->AddEntry((TObject*)0, Form("Points <= 0.05: %d / %d", summary.belowOrEqual005, summary.total), "");
+    if (summary.total > 0) {
+        legend->AddEntry((TObject*)0, Form("min/max: %.3g / %.3g", summary.min, summary.max), "");
+    }
+    legend->Draw();
+
+    if (graph->GetN() == 0) {
+        TLatex text;
+        text.SetNDC();
+        text.SetTextFont(42);
+        text.SetTextSize(0.035);
+        text.DrawLatex(0.18, 0.50, "No valid fits in scan");
+    }
+
+    drawCMSHeaders(
+        "#bf{CMS} #it{Work in Progress}",
+        Form("PbPb 2.76 TeV | %s | %s p-value", ratioLabel, fitCfg.displayName),
+        3.0
+    );
+}
+
+void saveRangeScanPValueCloudPlots(const std::vector<FitRangeScanPoint>& srExpPoints,
+                                   const std::vector<FitRangeScanPoint>& drExpPoints,
+                                   const std::vector<FitRangeScanPoint>& srLevyPoints,
+                                   const std::vector<FitRangeScanPoint>& drLevyPoints,
+                                   const double bins[],
+                                   size_t numBins,
+                                   const FitRangeScanConfig& scanCfgExpSR,
+                                   const FitRangeScanConfig& scanCfgExpDR,
+                                   const FitRangeScanConfig& scanCfgLevySR,
+                                   const FitRangeScanConfig& scanCfgLevyDR)
+{
+    std::vector<TCanvas*> canvases;
+
+    auto make_canvas = [&](const std::vector<FitRangeScanPoint>& points,
+                           const FitRangeScanConfig& scanCfg,
+                           const char* ratioLabel,
+                           const char* ratioKey) {
+        PValueCloudSummary summary;
+        const FitModelConfig fitCfg = getFitModelConfig(scanCfg.fitType);
+        TGraphErrors* graph = buildRangeScanPValueCloudGraph(
+            points,
+            bins,
+            numBins,
+            Form("gr_%s_%s_pvalue", ratioKey, fitCfg.name),
+            summary
+        );
+
+        TCanvas* canvas = new TCanvas(
+            Form("c_%s_%s_pvalue", ratioKey, fitCfg.name),
+            Form("%s %s p-value", ratioLabel, fitCfg.displayName),
+            1200,
+            800
+        );
+
+        drawRangeScanPValueCloudCanvas(
+            canvas,
+            graph,
+            bins,
+            numBins,
+            scanCfg,
+            ratioLabel,
+            ratioKey,
+            summary
+        );
+        canvases.push_back(canvas);
+
+        std::cout
+            << "Fit-range p-value summary ["
+            << ratioLabel << ", " << fitCfg.displayName << "]: total="
+            << summary.total
+            << ", <=0.05=" << summary.belowOrEqual005;
+        if (summary.total > 0) {
+            std::cout << ", min=" << summary.min << ", max=" << summary.max;
+        }
+        std::cout << std::endl;
+    };
+
+    make_canvas(srExpPoints, scanCfgExpSR, "Single Ratio", "sr_exp");
+    make_canvas(drExpPoints, scanCfgExpDR, "Double Ratio", "dr_exp");
+    make_canvas(srLevyPoints, scanCfgLevySR, "Single Ratio", "sr_levy");
+    make_canvas(drLevyPoints, scanCfgLevyDR, "Double Ratio", "dr_levy");
+
+    const char* outputPath = "./imgs/test/resultPlots/";
+    const char* outputPrefix = "fitRangePValueClouds";
+
+    save_canvas_images(canvases.data(), static_cast<int>(canvases.size()), outputPath, outputPrefix, "png");
+    save_canvas_images(canvases.data(), static_cast<int>(canvases.size()), outputPath, outputPrefix, "pdf");
+
+    std::cout << "Saved fit-range p-value cloud plots to: " << outputPath << std::endl;
+}
+
+void drawRangeScanCloudCanvas(TCanvas* canvas,
+                              TGraphErrors* graph,
+                              const double bins[],
+                              size_t numBins,
+                              const FitRangeScanConfig& scanCfg,
+                              double minPValue,
+                              RangeScanPlotParam param,
+                              const char* ratioLabel,
+                              const char* ratioKey,
+                              double yMin,
+                              double yMax)
+{
+    canvas->cd();
+    canvas->SetTopMargin(0.10);
+    canvas->SetBottomMargin(0.12);
+    canvas->SetLeftMargin(0.12);
+
+    const double xMin = bins[0];
+    const double xMax = bins[numBins - 1];
+    if (!std::isfinite(yMin) || !std::isfinite(yMax)) {
+        yMin = 0.0;
+        yMax = 1.0;
+    }
+
+    double padding = 0.12 * (yMax - yMin);
+    if (padding <= 0.0) {
+        padding = 0.1 * std::max(1.0, std::abs(yMax));
+    }
+
+    TH1F* frame = new TH1F(
+        Form("frame_%s_%s_p%.0f", ratioKey, rangeScanParamName(param), minPValue * 1000.0),
+        "",
+        100,
+        xMin,
+        xMax
+    );
+    frame->SetStats(0);
+    frame->GetXaxis()->SetTitle("HFSUMET");
+    frame->GetYaxis()->SetTitle(rangeScanParamAxisTitle(param));
+    frame->GetYaxis()->SetRangeUser(yMin - padding, yMax + padding);
+    frame->Draw();
+
+    for (size_t i = 1; i + 1 < numBins; ++i) {
+        TLine* line = new TLine(bins[i], yMin - padding, bins[i], yMax + padding);
+        line->SetLineColor(kGray + 1);
+        line->SetLineStyle(kDashed);
+        line->Draw("SAME");
+    }
+
+    graph->SetMarkerStyle(20);
+    graph->SetMarkerSize(0.75);
+    graph->SetMarkerColor(kBlue + 1);
+    graph->SetLineColor(kBlue + 1);
+    graph->SetLineWidth(1);
+    graph->Draw("P SAME");
+
+    const FitModelConfig fitCfg = getFitModelConfig(scanCfg.fitType);
+    TLegend* legend = new TLegend(0.50, 0.68, 0.90, 0.88);
+    legend->SetBorderSize(0);
+    legend->SetFillStyle(0);
+    legend->SetTextSize(0.023);
+    legend->AddEntry(
+        graph,
+        Form("Points: p-value > %.2f", minPValue),
+        "p"
+    );
+    legend->AddEntry((TObject*)0, Form("Fit: %s", fitCfg.displayName), "");
+    legend->AddEntry(
+        (TObject*)0,
+        Form("fit min: %.3f-%.3f, step %.4f",
+             scanCfg.fitMinLow,
+             scanCfg.fitMinHigh,
+             scanCfg.fitMinStep),
+        ""
+    );
+    legend->AddEntry(
+        (TObject*)0,
+        Form("fit max: %.3f-%.3f, step %.4f",
+             scanCfg.fitMaxLow,
+             scanCfg.fitMaxHigh,
+             scanCfg.fitMaxStep),
+        ""
+    );
+    legend->AddEntry((TObject*)0, Form("Observable: %s, %s", rangeScanParamAxisTitle(param), ratioLabel), "");
+    legend->Draw();
+
+    if (graph->GetN() == 0) {
+        TLatex text;
+        text.SetNDC();
+        text.SetTextFont(42);
+        text.SetTextSize(0.035);
+        text.DrawLatex(0.18, 0.50, "No valid fits for this p-value cut");
+    }
+
+    drawCMSHeaders(
+        "#bf{CMS} #it{Work in Progress}",
+        Form("PbPb 2.76 TeV | %s | %s", ratioLabel, rangeScanParamAxisTitle(param)),
+        3.0
+    );
+}
+
+void saveRangeScanCloudPlots(const std::vector<FitRangeScanPoint>& srPoints,
+                             const std::vector<FitRangeScanPoint>& drPoints,
+                             const double bins[],
+                             size_t numBins,
+                             const FitRangeScanConfig& scanCfgSR,
+                             const FitRangeScanConfig& scanCfgDR)
+{
+    const std::array<double, 3> pValueCuts = {0.01, 0.03, 0.05};
+    const std::array<RangeScanPlotParam, 3> params = {
+        RangeScanPlotParam::R,
+        RangeScanPlotParam::Lambda,
+        RangeScanPlotParam::Alpha
+    };
+
+    std::vector<TCanvas*> canvases;
+
+    auto make_canvases = [&](const std::vector<FitRangeScanPoint>& points,
+                             const FitRangeScanConfig& scanCfg,
+                             const char* ratioLabel,
+                             const char* ratioKey) {
+        for (double minPValue : pValueCuts) {
+            for (RangeScanPlotParam param : params) {
+                double yMin;
+                double yMax;
+                TGraphErrors* graph = buildRangeScanCloudGraph(
+                    points,
+                    bins,
+                    numBins,
+                    minPValue,
+                    param,
+                    Form("gr_%s_%s_p%.0f", ratioKey, rangeScanParamName(param), minPValue * 1000.0),
+                    yMin,
+                    yMax
+                );
+
+                TCanvas* canvas = new TCanvas(
+                    Form("c_%s_%s_p%.0f", ratioKey, rangeScanParamName(param), minPValue * 1000.0),
+                    Form("%s %s p-value > %.2f", ratioLabel, rangeScanParamName(param), minPValue),
+                    1200,
+                    800
+                );
+
+                drawRangeScanCloudCanvas(
+                    canvas,
+                    graph,
+                    bins,
+                    numBins,
+                    scanCfg,
+                    minPValue,
+                    param,
+                    ratioLabel,
+                    ratioKey,
+                    yMin,
+                    yMax
+                );
+                canvases.push_back(canvas);
+            }
+        }
+    };
+
+    make_canvases(srPoints, scanCfgSR, "Single Ratio", "sr");
+    make_canvases(drPoints, scanCfgDR, "Double Ratio", "dr");
+
+    const char* outputPath = "./imgs/test/resultPlots/";
+    const char* outputPrefix = "fitRangeClouds";
+
+    save_canvas_images(canvases.data(), static_cast<int>(canvases.size()), outputPath, outputPrefix, "png");
+    save_canvas_images(canvases.data(), static_cast<int>(canvases.size()), outputPath, outputPrefix, "pdf");
+
+    std::cout << "Saved fit-range cloud plots to: " << outputPath << std::endl;
+}
 
 
 void resultPlots(double bins[], size_t numBins){
@@ -42,7 +546,7 @@ void resultPlots(double bins[], size_t numBins){
     scanCfgSR.fitMinHigh = 0.04;
     scanCfgSR.fitMinStep = 0.0005;
 
-    scanCfgSR.fitMaxLow  = 0.04;
+    scanCfgSR.fitMaxLow  = 0.15;
     scanCfgSR.fitMaxHigh = 0.3;
     scanCfgSR.fitMaxStep = 0.005;
 
@@ -51,13 +555,28 @@ void resultPlots(double bins[], size_t numBins){
     // ===== Fit-range scan configuration (Double Ratio) =====
     FitRangeScanConfig scanCfgDR = scanCfgSR;
 
+    FitRangeScanConfig scanCfgExpSR = scanCfgSR;
+    scanCfgExpSR.fitType = FitFunctionType::EXPONENTIAL;
+    FitRangeScanConfig scanCfgExpDR = scanCfgExpSR;
+
+    std::vector<std::pair<FitFunctionType, FitInit>> expScanModel = {
+        {FitFunctionType::EXPONENTIAL, {{0.6, 4.0, 0.0, 0.0, 1.0}}}
+    };
+
     std::vector<std::pair<double, double>> sr_y_values_exp, sr_y_values_gaus, sr_y_values_levy;
     std::vector<std::pair<double, double>> dr_y_values_exp, dr_y_values_gaus, dr_y_values_levy;
     
     std::vector<std::pair<double, double>> sr_y_erros_exp, sr_y_erros_gaus, sr_y_erros_levy;
     std::vector<std::pair<double, double>> dr_y_erros_exp, dr_y_erros_gaus, dr_y_erros_levy;
 
+    std::vector<double> sr_p_values_exp, sr_p_values_levy;
+    std::vector<double> dr_p_values_exp, dr_p_values_levy;
+
     std::vector<std::string> bin_labels;
+    std::vector<FitRangeScanPoint> srRangeScanPointsLevy;
+    std::vector<FitRangeScanPoint> drRangeScanPointsLevy;
+    std::vector<FitRangeScanPoint> srRangeScanPointsExp;
+    std::vector<FitRangeScanPoint> drRangeScanPointsExp;
 
     for (size_t i = 0; i + 1 < numBins; i++) {
         double bin_low = bins[i];
@@ -76,7 +595,10 @@ void resultPlots(double bins[], size_t numBins){
             fitMin, fitMax, fitMinBg,
             plotXMin, plotXMax, plotYMin, plotYMax,
             &scanCfgSR,
-            &scanCfgDR
+            &scanCfgDR,
+            nullptr,
+            &srRangeScanPointsLevy,
+            &drRangeScanPointsLevy
         );
 
         int j = 0;
@@ -86,32 +608,54 @@ void resultPlots(double bins[], size_t numBins){
 
             double lambdaErr = res->ParError(0);
             double RErr = res->ParError(1);
+            double pValue = res->Prob();
 
             if (fitResults.modelNames[j].find("sr") != std::string::npos) {
                 if (fitResults.modelNames[j].find("Exponential") != std::string::npos) {
                     sr_y_values_exp.push_back({R, lambda});
                     sr_y_erros_exp.push_back({RErr, lambdaErr});
+                    sr_p_values_exp.push_back(pValue);
                 } else if (fitResults.modelNames[j].find("Gaussian") != std::string::npos) {
                     sr_y_values_gaus.push_back({R, lambda});
                     sr_y_erros_gaus.push_back({RErr, lambdaErr});
                 } else if (fitResults.modelNames[j].find("Levy") != std::string::npos) {
                     sr_y_values_levy.push_back({R, lambda});
                     sr_y_erros_levy.push_back({RErr, lambdaErr});
+                    sr_p_values_levy.push_back(pValue);
                 }
             } else if (fitResults.modelNames[j].find("dr") != std::string::npos) {
                 if (fitResults.modelNames[j].find("Exponential") != std::string::npos) {
                     dr_y_values_exp.push_back({R, lambda});
                     dr_y_erros_exp.push_back({RErr, lambdaErr});
+                    dr_p_values_exp.push_back(pValue);
                 } else if (fitResults.modelNames[j].find("Gaussian") != std::string::npos) {
                     dr_y_values_gaus.push_back({R, lambda});
                     dr_y_erros_gaus.push_back({RErr, lambdaErr});
                 } else if (fitResults.modelNames[j].find("Levy") != std::string::npos) {
                     dr_y_values_levy.push_back({R, lambda});
                     dr_y_erros_levy.push_back({RErr, lambdaErr});
+                    dr_p_values_levy.push_back(pValue);
                 }
             }
             j++;
         }
+
+        doubleRatioMixFit(
+            selectedControlVar,
+            expScanModel,
+            bin_low, bin_high,
+            etaMin, etaMax, ptMin,
+            q1, q2,
+            modeLCMS,
+            fitMin, fitMax, fitMinBg,
+            plotXMin, plotXMax, plotYMin, plotYMax,
+            &scanCfgExpSR,
+            &scanCfgExpDR,
+            nullptr,
+            &srRangeScanPointsExp,
+            &drRangeScanPointsExp
+        );
+
         bin_labels.push_back(binLabel);
     }
 
@@ -125,14 +669,20 @@ void resultPlots(double bins[], size_t numBins){
     TCanvas* c1_lambda = new TCanvas("c1_lambda", "Single Lambda", 1200, 800);
     TCanvas* c2_R = new TCanvas("c2_R", "Double Ratio", 1200, 800);
     TCanvas* c2_lambda = new TCanvas("c2_lambda", "Double Lambda", 1200, 800);
+    TCanvas* c1_pvalue = new TCanvas("c1_pvalue", "Single p-value", 1200, 800);
+    TCanvas* c2_pvalue = new TCanvas("c2_pvalue", "Double p-value", 1200, 800);
     c1_R->SetTopMargin(0.10);
     c1_lambda->SetTopMargin(0.10);
     c2_R->SetTopMargin(0.10);
     c2_lambda->SetTopMargin(0.10);
+    c1_pvalue->SetTopMargin(0.10);
+    c2_pvalue->SetTopMargin(0.10);
     c1_R->SetBottomMargin(0.12);
     c1_lambda->SetBottomMargin(0.12);
     c2_R->SetBottomMargin(0.12);
     c2_lambda->SetBottomMargin(0.12);
+    c1_pvalue->SetBottomMargin(0.12);
+    c2_pvalue->SetBottomMargin(0.12);
 
     std::vector<double> sr_R_exp, sr_R_gaus, sr_R_levy;
     std::vector<double> sr_lambda_exp, sr_lambda_gaus, sr_lambda_levy;
@@ -190,6 +740,12 @@ void resultPlots(double bins[], size_t numBins){
     TGraphErrors* gr_dr_lambda_gaus = new TGraphErrors(n, x.data(), dr_lambda_gaus.data(), xErr.data(), dr_lambda_err_gaus.data());
     TGraphErrors* gr_dr_lambda_levy = new TGraphErrors(n, x.data(), dr_lambda_levy.data(), xErr.data(), dr_lambda_err_levy.data());
 
+    std::vector<double> pValueErr(n, 0.0);
+    TGraphErrors* gr_sr_pvalue_exp = new TGraphErrors(n, x.data(), sr_p_values_exp.data(), xErr.data(), pValueErr.data());
+    TGraphErrors* gr_sr_pvalue_levy = new TGraphErrors(n, x.data(), sr_p_values_levy.data(), xErr.data(), pValueErr.data());
+    TGraphErrors* gr_dr_pvalue_exp = new TGraphErrors(n, x.data(), dr_p_values_exp.data(), xErr.data(), pValueErr.data());
+    TGraphErrors* gr_dr_pvalue_levy = new TGraphErrors(n, x.data(), dr_p_values_levy.data(), xErr.data(), pValueErr.data());
+
     gr_sr_R_exp->SetTitle("R - Single Ratio");
     gr_sr_lambda_exp->SetTitle("Lambda - Single Ratio");
     gr_dr_R_exp->SetTitle("R - Double Ratio");
@@ -207,6 +763,10 @@ void resultPlots(double bins[], size_t numBins){
     gr_dr_lambda_exp->SetMarkerStyle(20);
     gr_dr_lambda_gaus->SetMarkerStyle(21);
     gr_dr_lambda_levy->SetMarkerStyle(22);
+    gr_sr_pvalue_exp->SetMarkerStyle(20);
+    gr_sr_pvalue_levy->SetMarkerStyle(22);
+    gr_dr_pvalue_exp->SetMarkerStyle(20);
+    gr_dr_pvalue_levy->SetMarkerStyle(22);
 
     gr_sr_R_exp->SetMarkerColor(kRed + 1);
     gr_sr_R_gaus->SetMarkerColor(kBlue + 1);
@@ -220,6 +780,10 @@ void resultPlots(double bins[], size_t numBins){
     gr_dr_lambda_exp->SetMarkerColor(kRed + 1);
     gr_dr_lambda_gaus->SetMarkerColor(kBlue + 1);
     gr_dr_lambda_levy->SetMarkerColor(kGreen + 2);
+    gr_sr_pvalue_exp->SetMarkerColor(kRed + 1);
+    gr_sr_pvalue_levy->SetMarkerColor(kGreen + 2);
+    gr_dr_pvalue_exp->SetMarkerColor(kRed + 1);
+    gr_dr_pvalue_levy->SetMarkerColor(kGreen + 2);
 
     gr_sr_R_exp->SetLineColor(kRed + 1);
     gr_sr_R_gaus->SetLineColor(kBlue + 1);
@@ -233,6 +797,10 @@ void resultPlots(double bins[], size_t numBins){
     gr_dr_lambda_exp->SetLineColor(kRed + 1);
     gr_dr_lambda_gaus->SetLineColor(kBlue + 1);
     gr_dr_lambda_levy->SetLineColor(kGreen + 2);
+    gr_sr_pvalue_exp->SetLineColor(kRed + 1);
+    gr_sr_pvalue_levy->SetLineColor(kGreen + 2);
+    gr_dr_pvalue_exp->SetLineColor(kRed + 1);
+    gr_dr_pvalue_levy->SetLineColor(kGreen + 2);
 
     gr_sr_R_exp->SetLineWidth(2);
     gr_sr_R_gaus->SetLineWidth(2);
@@ -246,6 +814,10 @@ void resultPlots(double bins[], size_t numBins){
     gr_dr_lambda_exp->SetLineWidth(2);
     gr_dr_lambda_gaus->SetLineWidth(2);
     gr_dr_lambda_levy->SetLineWidth(2);
+    gr_sr_pvalue_exp->SetLineWidth(2);
+    gr_sr_pvalue_levy->SetLineWidth(2);
+    gr_dr_pvalue_exp->SetLineWidth(2);
+    gr_dr_pvalue_levy->SetLineWidth(2);
 
     auto setup_frame = [&](const char* name, const char* yTitle, double yMin, double yMax) {
         TH1F* frame = new TH1F(name, "", n, 0.5, n + 0.5);
@@ -281,22 +853,76 @@ void resultPlots(double bins[], size_t numBins){
         drawCMSHeaders("#bf{CMS} #it{Work in Progress}", headerTitle, 3.0);
     };
 
-    TH1F* frame_sr_R = setup_frame("frame_sr_R", "R [fm]", 0.0, 10.0);
+    auto draw_two_graphs_with_p005 = [&](TCanvas* canvas,
+                                         TH1F* frame,
+                                         const char* headerTitle,
+                                         TGraphErrors* g1,
+                                         TGraphErrors* g2) {
+        canvas->cd();
+        frame->Draw();
+
+        TLine* p005 = new TLine(0.5, 0.05, n + 0.5, 0.05);
+        p005->SetLineColor(kRed + 2);
+        p005->SetLineStyle(kDashed);
+        p005->SetLineWidth(2);
+        p005->Draw("SAME");
+
+        g1->Draw("LP SAME");
+        g2->Draw("LP SAME");
+
+        TLegend* legend = new TLegend(0.68, 0.70, 0.90, 0.88);
+        legend->SetBorderSize(0);
+        legend->SetFillStyle(0);
+        legend->AddEntry(g1, "Exponential", "lp");
+        legend->AddEntry(g2, "Levy", "lp");
+        legend->AddEntry(p005, "p-value = 0.05", "l");
+        legend->Draw();
+        drawCMSHeaders("#bf{CMS} #it{Work in Progress}", headerTitle, 3.0);
+    };
+
+    TH1F* frame_sr_R = setup_frame("frame_sr_R", "R [fm]", 3.0, 12.0);
     TH1F* frame_sr_lambda = setup_frame("frame_sr_lambda", "#lambda", 0.0, 1.2);
-    TH1F* frame_dr_R = setup_frame("frame_dr_R", "R [fm]", 0.0, 10.0);
+    TH1F* frame_dr_R = setup_frame("frame_dr_R", "R [fm]", 3.0, 12.0);
     TH1F* frame_dr_lambda = setup_frame("frame_dr_lambda", "#lambda", 0.0, 1.2);
+    TH1F* frame_sr_pvalue = setup_frame("frame_sr_pvalue", "p-value", 0.0, 1.05);
+    TH1F* frame_dr_pvalue = setup_frame("frame_dr_pvalue", "p-value", 0.0, 1.05);
 
     draw_three_graphs(c1_R, frame_sr_R, "PbPb 2.76 TeV | Single Ratio", gr_sr_R_exp, gr_sr_R_gaus, gr_sr_R_levy);
     draw_three_graphs(c1_lambda, frame_sr_lambda, "PbPb 2.76 TeV | Single Ratio", gr_sr_lambda_exp, gr_sr_lambda_gaus, gr_sr_lambda_levy);
     draw_three_graphs(c2_R, frame_dr_R, "PbPb 2.76 TeV | Double Ratio", gr_dr_R_exp, gr_dr_R_gaus, gr_dr_R_levy);
     draw_three_graphs(c2_lambda, frame_dr_lambda, "PbPb 2.76 TeV | Double Ratio", gr_dr_lambda_exp, gr_dr_lambda_gaus, gr_dr_lambda_levy);
+    draw_two_graphs_with_p005(c1_pvalue, frame_sr_pvalue, "PbPb 2.76 TeV | Single Ratio | p-value", gr_sr_pvalue_exp, gr_sr_pvalue_levy);
+    draw_two_graphs_with_p005(c2_pvalue, frame_dr_pvalue, "PbPb 2.76 TeV | Double Ratio | p-value", gr_dr_pvalue_exp, gr_dr_pvalue_levy);
 
     TCanvas* canvases[] = {c1_R, c1_lambda, c2_R, c2_lambda};
+    TCanvas* pValueCanvases[] = {c1_pvalue, c2_pvalue};
     const char* outputPath = "./imgs/test/resultPlots/";
     const char* outputPrefix = "resultPlots";
 
     save_canvas_images(canvases, 4, outputPath, outputPrefix, "png");
     save_canvas_images(canvases, 4, outputPath, outputPrefix, "pdf");
+    save_canvas_images(pValueCanvases, 2, outputPath, "resultPlotsPValue", "png");
+    save_canvas_images(pValueCanvases, 2, outputPath, "resultPlotsPValue", "pdf");
+    saveRangeScanCloudPlots(
+        srRangeScanPointsLevy,
+        drRangeScanPointsLevy,
+        bins,
+        numBins,
+        scanCfgSR,
+        scanCfgDR
+    );
+    saveRangeScanPValueCloudPlots(
+        srRangeScanPointsExp,
+        drRangeScanPointsExp,
+        srRangeScanPointsLevy,
+        drRangeScanPointsLevy,
+        bins,
+        numBins,
+        scanCfgExpSR,
+        scanCfgExpDR,
+        scanCfgSR,
+        scanCfgDR
+    );
 
     std::cout << "Saved result plots to: " << outputPath << std::endl;
 

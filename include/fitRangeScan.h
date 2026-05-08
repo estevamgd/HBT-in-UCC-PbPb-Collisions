@@ -3,6 +3,9 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
+#include <string>
+#include <vector>
 
 #include "TH1D.h"
 #include "TH2D.h"
@@ -27,12 +30,59 @@ struct FitRangeScanConfig {
     const char* outDir;
 };
 
+struct FitRangeScanPoint {
+    double binLow;
+    double binHigh;
+    double fitMin;
+    double fitMax;
+    double pValue;
+    double chi2NDF;
+    double lambda;
+    double lambdaErr;
+    double R;
+    double RErr;
+    double alpha;
+    double alphaErr;
+};
+
+inline int findFitRangeParamIndex(const FitModelConfig& fitCfg,
+                                  const std::string& label)
+{
+    for (const auto& param : fitCfg.legendParams) {
+        if (param.label == label) {
+            return param.index;
+        }
+    }
+
+    return -1;
+}
+
+inline double getFitRangeParamValue(TF1* f, int index)
+{
+    if (!f || index < 0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    return f->GetParameter(index);
+}
+
+inline double getFitRangeParamError(TF1* f, int index)
+{
+    if (!f || index < 0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    return f->GetParError(index);
+}
 
 inline void fitRangeScanHistogram(
     TH1D* hist,
     const FitRangeScanConfig& cfg,
     const FitInit& fitInit,
-    const char* subtitle
+    const char* subtitle,
+    std::vector<FitRangeScanPoint>* scanPoints = nullptr,
+    double binLow = std::numeric_limits<double>::quiet_NaN(),
+    double binHigh = std::numeric_limits<double>::quiet_NaN()
 ) {
     if (!hist) {
         std::cerr << "ERROR: Null histogram passed to fitRangeScanHistogram\n";
@@ -40,6 +90,9 @@ inline void fitRangeScanHistogram(
     }
 
     const FitModelConfig fitCfg = getFitModelConfig(cfg.fitType);
+    const int lambdaIndex = findFitRangeParamIndex(fitCfg, "#lambda");
+    const int rIndex = findFitRangeParamIndex(fitCfg, "R");
+    const int alphaIndex = findFitRangeParamIndex(fitCfg, "#alpha");
 
     int nBinsMin =
         std::ceil((cfg.fitMinHigh - cfg.fitMinLow) / cfg.fitMinStep);
@@ -70,7 +123,14 @@ inline void fitRangeScanHistogram(
 
     TH2D* hLambda = new TH2D(
         "hFitRangeLambda",
-        ";Fit min [GeV];Fit max [GeV];#Lambda",
+        ";Fit min [GeV];Fit max [GeV];#lambda",
+        nBinsMin, cfg.fitMinLow, cfg.fitMinHigh,
+        nBinsMax, cfg.fitMaxLow, cfg.fitMaxHigh
+    );
+
+    TH2D* hAlpha = new TH2D(
+        "hFitRangeAlpha",
+        ";Fit min [GeV];Fit max [GeV];#alpha",
         nBinsMin, cfg.fitMinLow, cfg.fitMinHigh,
         nBinsMax, cfg.fitMaxLow, cfg.fitMaxHigh
     );
@@ -108,8 +168,40 @@ inline void fitRangeScanHistogram(
                     fitMax,
                     res->Chi2() / res->Ndf()
                 );
-                hR->Fill(fitMin, fitMax, f->GetParameter(1));
-                hLambda->Fill(fitMin, fitMax, f->GetParameter(0));
+
+                double lambda = getFitRangeParamValue(f, lambdaIndex);
+                double lambdaErr = getFitRangeParamError(f, lambdaIndex);
+                double R = getFitRangeParamValue(f, rIndex);
+                double RErr = getFitRangeParamError(f, rIndex);
+                double alpha = getFitRangeParamValue(f, alphaIndex);
+                double alphaErr = getFitRangeParamError(f, alphaIndex);
+
+                if (rIndex >= 0) {
+                    hR->Fill(fitMin, fitMax, R);
+                }
+                if (lambdaIndex >= 0) {
+                    hLambda->Fill(fitMin, fitMax, lambda);
+                }
+                if (alphaIndex >= 0) {
+                    hAlpha->Fill(fitMin, fitMax, alpha);
+                }
+
+                if (scanPoints) {
+                    scanPoints->push_back({
+                        binLow,
+                        binHigh,
+                        fitMin,
+                        fitMax,
+                        res->Prob(),
+                        res->Chi2() / res->Ndf(),
+                        lambda,
+                        lambdaErr,
+                        R,
+                        RErr,
+                        alpha,
+                        alphaErr
+                    });
+                }
             }
 
             delete f;
@@ -127,6 +219,7 @@ inline void fitRangeScanHistogram(
     hChi2NDF->Write();
     hR->Write();
     hLambda->Write();
+    hAlpha->Write();
     outFile.Close();
 
     // ===== Plotting =====
@@ -172,10 +265,21 @@ inline void fitRangeScanHistogram(
         Form("%s | %s", fitCfg.displayName, subtitle)
     );
 
+    TCanvas* cAlpha =
+        new TCanvas("cFitRangeAlpha", "Fit range scan (#alpha)", 1100, 900);
+    cAlpha->SetRightMargin(0.15);
+    hAlpha->Draw("COLZ");
+
+    drawCMSHeaders(
+        "#bf{CMS} #it{Work in Progress}",
+        Form("%s | %s", fitCfg.displayName, subtitle)
+    );
+
     TCanvas* canvCL[]   = { cCL };
     TCanvas* canvChi2[] = { cChi2 };
     TCanvas* canvR[]    = { cR };
     TCanvas* canvLambda[] = { cLambda };
+    TCanvas* canvAlpha[] = { cAlpha };
 
     save_canvas_images(
         canvCL, 1,
@@ -228,6 +332,20 @@ inline void fitRangeScanHistogram(
         canvLambda, 1,
         "./imgs/test/fit_range_scan/",
         Form("%s_Lambda", fitCfg.name),
+        "pdf"
+    );
+
+    save_canvas_images(
+        canvAlpha, 1,
+        "./imgs/test/fit_range_scan/",
+        Form("%s_Alpha", fitCfg.name),
+        "png"
+    );
+
+    save_canvas_images(
+        canvAlpha, 1,
+        "./imgs/test/fit_range_scan/",
+        Form("%s_Alpha", fitCfg.name),
         "pdf"
     );
 
@@ -235,10 +353,12 @@ inline void fitRangeScanHistogram(
     delete cChi2;
     delete cR;
     delete cLambda;
+    delete cAlpha;
     delete hCL;
     delete hChi2NDF;
     delete hR;
     delete hLambda;
+    delete hAlpha;
 }
 
 #endif
