@@ -17,6 +17,9 @@
 #include "../include/my_func.h"
 #include "../include/normalizer.h"
 
+static constexpr int kRatioCanvasWidth = 900;
+static constexpr int kRatioCanvasHeight = 980;
+
 void saveRatio(TH1D* hRatio,
                     const char* outputPrefix,
                     double plotXMin = 0.0, double plotXMax = 10.0,
@@ -35,10 +38,8 @@ void saveRatio(TH1D* hRatio,
     hRatioClone->SetLineColor(kBlack);
     std::cout << "Ratio histogram '" << outputHistName << "' created successfully." << std::endl;
 
-    TCanvas *cRatio = new TCanvas("cRatio", "Ratio", 1200, 800);
+    TCanvas *cRatio = new TCanvas("cRatio", "Ratio", kRatioCanvasWidth, kRatioCanvasHeight);
     cRatio->cd();
-    cRatio->SetLeftMargin(0.12);
-    cRatio->SetBottomMargin(0.12);
     hRatioClone->GetXaxis()->SetTitleOffset(1.25);
     hRatioClone->GetYaxis()->SetTitleOffset(1.45);
     hRatioClone->GetXaxis()->SetRangeUser(plotXMin, plotXMax);
@@ -70,6 +71,87 @@ void saveRatio(TH1D* hRatio,
     delete cRatio;
 }
 
+void saveRatioComparison(TH1D* hRatio,
+                    TH1D* hRatioComparison,
+                    const char* outputPrefix,
+                    double plotXMin = 0.0, double plotXMax = 10.0,
+                    double plotYMin = 0.9, double plotYMax = 2.1,
+                    const char* correctedHistName = "dr_cor",
+                    const char* comparisonHistName = "dr_uncor",
+                    const char* plotHeaderText = "PbPb 2.76 TeV | Double Ratio",
+                    const char* histTittle = "; q_{inv} [GeV]; C(q_{inv}) = Data/Fit",
+                    const char* correctedLegend = "Corrected",
+                    const char* comparisonLegend = "Without correction") {
+    if (!hRatio || !hRatioComparison) {
+        std::cerr << "saveRatioComparison ERROR: null input histogram" << std::endl;
+        return;
+    }
+
+    TH1D* hRatioClone = (TH1D*)hRatio->Clone(correctedHistName);
+    TH1D* hComparisonClone = (TH1D*)hRatioComparison->Clone(comparisonHistName);
+
+    gStyle->SetOptStat(0);
+
+    hRatioClone->SetTitle(histTittle);
+    hRatioClone->SetMarkerStyle(20);
+    hRatioClone->SetMarkerSize(0.8);
+    hRatioClone->SetMarkerColor(kBlack);
+    hRatioClone->SetLineColor(kBlack);
+    hRatioClone->SetLineWidth(2);
+
+    hComparisonClone->SetTitle(histTittle);
+    hComparisonClone->SetMarkerStyle(24);
+    hComparisonClone->SetMarkerSize(0.8);
+    hComparisonClone->SetMarkerColor(kRed + 1);
+    hComparisonClone->SetLineColor(kRed + 1);
+    hComparisonClone->SetLineWidth(2);
+
+    TCanvas *cRatio = new TCanvas("cRatioComparison", "Ratio Comparison", kRatioCanvasWidth, kRatioCanvasHeight);
+    cRatio->cd();
+    cRatio->SetLeftMargin(0.12);
+    cRatio->SetBottomMargin(0.12);
+
+    hRatioClone->GetXaxis()->SetTitleOffset(1.25);
+    hRatioClone->GetYaxis()->SetTitleOffset(1.45);
+    hRatioClone->GetXaxis()->SetRangeUser(plotXMin, plotXMax);
+    hRatioClone->GetYaxis()->SetRangeUser(plotYMin, plotYMax);
+    hRatioClone->Draw("E1 P");
+    hComparisonClone->Draw("E1 P SAME");
+
+    TLine *line = new TLine(plotXMin, 1.0, plotXMax, 1.0);
+    line->SetLineColor(kGray + 2);
+    line->SetLineStyle(kDashed);
+    line->SetLineWidth(2);
+    line->Draw("SAME");
+
+    TLegend *legendRatio = new TLegend(0.52, 0.76, 0.88, 0.88);
+    legendRatio->AddEntry(hRatioClone, correctedLegend, "lep");
+    legendRatio->AddEntry(hComparisonClone, comparisonLegend, "lep");
+    legendRatio->SetFillStyle(0);
+    legendRatio->SetBorderSize(0);
+    legendRatio->Draw();
+
+    drawCMSHeaders("#bf{CMS} #it{Work in Progress}", plotHeaderText);
+
+    const char* histoPath = "./data/correlation_ratios/";
+    TH1D *histogramsToSave[] = {hRatioClone, hComparisonClone};
+
+    save_histograms(histogramsToSave, 2, histoPath, outputPrefix);
+    std::cout << "Output comparison histograms saved to a new ROOT file in " << histoPath << std::endl;
+
+    const char* imagePath = "./imgs/test/correlation_ratios/";
+    TCanvas *canvasesToSave[] = { cRatio };
+    save_canvas_images(canvasesToSave, 1, imagePath, outputPrefix, "png");
+    save_canvas_images(canvasesToSave, 1, imagePath, outputPrefix, "pdf");
+    std::cout << "Output comparison plots saved to " << imagePath << std::endl;
+
+    delete line;
+    delete hRatioClone;
+    delete hComparisonClone;
+    delete legendRatio;
+    delete cRatio;
+}
+
 void saveRatio(TH2D* hRatio,
                     const char* outputPrefix,
                     double plotXMin = 0.0, double plotXMax = 10.0,
@@ -92,7 +174,7 @@ void saveRatio(TH2D* hRatio,
     hRatioClone->GetZaxis()->SetRangeUser(plotZMin, plotZMax);
     std::cout << "Ratio histogram '" << outputHistName << "' created successfully." << std::endl;
 
-    TCanvas *cRatio = new TCanvas("cRatio", "Ratio", 1200, 800);
+    TCanvas *cRatio = new TCanvas("cRatio", "Ratio", kRatioCanvasWidth, kRatioCanvasHeight);
     cRatio->cd();
     cRatio->SetLeftMargin(0.12);
     cRatio->SetBottomMargin(0.12);

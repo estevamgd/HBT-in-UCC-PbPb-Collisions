@@ -2,6 +2,7 @@
 #define FITRANGESCAN_H
 
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -23,20 +24,20 @@
 #include "../include/my_func.h"
 
 struct FitRangeScanConfig {
-    FitFunctionType fitType;
+    FitFunctionType fitType = FitFunctionType::UNKNOWN;
 
-    double fitMinLow;
-    double fitMinHigh;
-    double fitMinStep;
+    double fitMinLow = 0.0;
+    double fitMinHigh = 0.0;
+    double fitMinStep = 0.0;
 
-    double fitMaxLow;
-    double fitMaxHigh;
-    double fitMaxStep;
+    double fitMaxLow = 0.0;
+    double fitMaxHigh = 0.0;
+    double fitMaxStep = 0.0;
 
-    double pValueMin;
-    double chi2NDFTarget;
+    double pValueMin = 0.05;
+    double chi2NDFTarget = 1.0;
 
-    const char* outDir;
+    const char* outDir = "./data/fit_range_scan/";
 };
 
 struct BestFitRange {
@@ -394,25 +395,19 @@ inline BestFitRange findBestFitBin(
     }
 
     const FitModelConfig fitCfg = getFitModelConfig(cfg.fitType);
+    const int lambdaIndex = findFitRangeParamIndex(fitCfg, "#lambda");
+    const int rIndex = findFitRangeParamIndex(fitCfg, "R");
+    const int alphaIndex = findFitRangeParamIndex(fitCfg, "#alpha");
 
     const Double_t pValueMin = cfg.pValueMin;
     const Double_t chi2NDFTarget = cfg.chi2NDFTarget;
 
-    Double_t currentChi2 = std::numeric_limits<double>::quiet_NaN();
-    Double_t currentpValue = std::numeric_limits<double>::quiet_NaN();
-    Double_t bestChi2 = std::numeric_limits<double>::quiet_NaN();
+    Double_t bestChi2NDF = std::numeric_limits<double>::quiet_NaN();
     Double_t bestpValue = std::numeric_limits<double>::quiet_NaN();
-    Int_t currentNDF = 0;
-    Int_t bestNDF = 0;
-
-    double currentFitMin, currentFitMax, bestFitMin, bestFitMax;
-
-    int nBinsMin =
-        std::ceil((cfg.fitMinHigh - cfg.fitMinLow) / cfg.fitMinStep);
-
-    int nBinsMax =
-        std::ceil((cfg.fitMaxHigh - cfg.fitMaxLow) / cfg.fitMaxStep);
-
+    Double_t bestDiff = std::numeric_limits<double>::infinity();
+    double bestFitMin = std::numeric_limits<double>::quiet_NaN();
+    double bestFitMax = std::numeric_limits<double>::quiet_NaN();
+    bool foundBestFit = false;
 
     for (double fitMin = cfg.fitMinLow;
          fitMin <= cfg.fitMinHigh;
@@ -440,20 +435,48 @@ inline BestFitRange findBestFitBin(
                 continue;
             }
 
-            Double_t chi2 = res->Chi2();
-            Int_t ndf = res->Ndf();
-            Double_t p_value = TMath::Prob(chi2, ndf);
-
-            if (p_value < pValueMin) {
+            if (!res.Get() || !res->IsValid() || res->Ndf() <= 0) {
+                delete f;
                 continue;
             }
 
-            if (std::abs(chi2 / ndf - chi2NDFTarget) < std::abs(bestChi2 / bestNDF - chi2NDFTarget)) {
-                bestChi2 = chi2;
-                bestNDF = ndf;
+            Double_t chi2 = res->Chi2();
+            Int_t ndf = res->Ndf();
+            Double_t p_value = res->Prob();
+            Double_t chi2NDF = chi2 / ndf;
+
+            if (scanPoints) {
+                scanPoints->push_back({
+                    binLow,
+                    binHigh,
+                    fitMin,
+                    fitMax,
+                    p_value,
+                    chi2NDF,
+                    getFitRangeParamValue(f, lambdaIndex),
+                    getFitRangeParamError(f, lambdaIndex),
+                    getFitRangeParamValue(f, rIndex),
+                    getFitRangeParamError(f, rIndex),
+                    getFitRangeParamValue(f, alphaIndex),
+                    getFitRangeParamError(f, alphaIndex)
+                });
+            }
+
+            if (p_value < pValueMin) {
+                delete f;
+                continue;
+            }
+
+            const Double_t diff = std::abs(chi2NDF - chi2NDFTarget);
+            if (!foundBestFit ||
+                diff < bestDiff ||
+                (std::abs(diff - bestDiff) < 1e-12 && p_value > bestpValue)) {
+                bestChi2NDF = chi2NDF;
                 bestpValue = p_value;
                 bestFitMin = fitMin;
                 bestFitMax = fitMax;
+                bestDiff = diff;
+                foundBestFit = true;
             }
 
             delete f;
@@ -461,28 +484,145 @@ inline BestFitRange findBestFitBin(
     }
 
     return BestFitRange{
+        binLow,
+        binHigh,
         bestFitMin,
         bestFitMax,
         bestpValue,
-        bestChi2 / bestNDF,
-        binLow,
-        binHigh
+        bestChi2NDF
     };
 } 
 
-void saveBestFit(
+inline bool hasValidBestFitRange(const BestFitRange& bestFit)
+{
+    return std::isfinite(bestFit.fitMin) &&
+           std::isfinite(bestFit.fitMax) &&
+           bestFit.fitMax > bestFit.fitMin;
+}
+
+inline void saveBestFit(
     const BestFitRange& bestFit,
     const char* outDir,
     const char* fitTypeName,
     const char* subtitle
 ){
+    std::filesystem::create_directories(outDir);
     std::ofstream outFile(Form("%s/best_fit_range_%s.txt", outDir, fitTypeName));
     outFile << "Best fit range for " << fitTypeName << ":\n";
+    if (subtitle && subtitle[0] != '\0') {
+        outFile << "Subtitle: " << subtitle << "\n";
+    }
     outFile << "Bin: " << bestFit.binLow << " GeV" << " - " << bestFit.binHigh << " GeV\n";
     outFile << "Fit min: " << bestFit.fitMin << " GeV\n";
     outFile << "Fit max: " << bestFit.fitMax << " GeV\n";
     outFile << "p-value: " << bestFit.pValue << "\n";
     outFile << "Chi2/NDF: " << bestFit.chi2NDF << "\n";
     outFile.close();
+}
+
+inline void saveBestFitTable(
+    const std::vector<BestFitRange>& bestFits,
+    const char* outDir,
+    const char* fileTag,
+    const char* subtitle = ""
+) {
+    std::filesystem::create_directories(outDir);
+
+    TString safeTag = fileTag ? fileTag : "best_fit_ranges";
+    safeTag.ReplaceAll(" ", "_");
+    safeTag.ReplaceAll("/", "_");
+
+    std::ofstream outFile(Form("%s/best_fit_ranges_%s.csv", outDir, safeTag.Data()));
+    if (!outFile.is_open()) {
+        std::cerr << "ERROR: Could not open best-fit output file for " << safeTag.Data() << "\n";
+        return;
+    }
+
+    if (subtitle && subtitle[0] != '\0') {
+        outFile << "# " << subtitle << "\n";
+    }
+    outFile << "binLow,binHigh,fitMin,fitMax,pValue,chi2NDF\n";
+    outFile << std::fixed << std::setprecision(6);
+
+    for (const auto& bestFit : bestFits) {
+        outFile
+            << bestFit.binLow << ","
+            << bestFit.binHigh << ","
+            << bestFit.fitMin << ","
+            << bestFit.fitMax << ","
+            << bestFit.pValue << ","
+            << bestFit.chi2NDF << "\n";
+    }
+}
+
+inline TString bestFitTablePath(const char* outDir, const char* fileTag)
+{
+    TString safeTag = fileTag ? fileTag : "best_fit_ranges";
+    safeTag.ReplaceAll(" ", "_");
+    safeTag.ReplaceAll("/", "_");
+
+    return TString::Format("%s/best_fit_ranges_%s.csv", outDir, safeTag.Data());
+}
+
+inline bool parseBestFitCsvRow(const std::string& line, BestFitRange& bestFit)
+{
+    std::stringstream ss(line);
+    std::string cell;
+    std::vector<double> values;
+
+    while (std::getline(ss, cell, ',')) {
+        try {
+            values.push_back(std::stod(cell));
+        } catch (...) {
+            return false;
+        }
+    }
+
+    if (values.size() != 6) {
+        return false;
+    }
+
+    bestFit = {
+        values[0],
+        values[1],
+        values[2],
+        values[3],
+        values[4],
+        values[5]
+    };
+    return true;
+}
+
+inline std::vector<BestFitRange> loadBestFitTable(
+    const char* outDir,
+    const char* fileTag
+) {
+    std::vector<BestFitRange> bestFits;
+    TString path = bestFitTablePath(outDir, fileTag);
+    std::ifstream inFile(path.Data());
+
+    if (!inFile.is_open()) {
+        std::cerr << "ERROR: Could not open previous best-fit table: "
+                  << path.Data() << "\n";
+        return bestFits;
+    }
+
+    std::string line;
+    while (std::getline(inFile, line)) {
+        if (line.empty() || line[0] == '#' ||
+            line.find("binLow,binHigh") == 0) {
+            continue;
+        }
+
+        BestFitRange bestFit;
+        if (parseBestFitCsvRow(line, bestFit)) {
+            bestFits.push_back(bestFit);
+        } else {
+            std::cerr << "WARNING: Skipping malformed best-fit row in "
+                      << path.Data() << ": " << line << "\n";
+        }
+    }
+
+    return bestFits;
 }
 #endif

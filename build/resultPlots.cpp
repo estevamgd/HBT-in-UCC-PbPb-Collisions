@@ -3,6 +3,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <string>
+#include <vector>
 #include <TCanvas.h>
 #include <TGraphErrors.h>
 #include <TLegend.h>
@@ -294,8 +296,8 @@ void saveRangeScanPValueCloudPlots(const std::vector<FitRangeScanPoint>& srExpPo
         TCanvas* canvas = new TCanvas(
             Form("c_%s_%s_pvalue", ratioKey, fitCfg.name),
             Form("%s %s p-value", ratioLabel, fitCfg.displayName),
-            1200,
-            800
+            900,
+            980
         );
 
         drawRangeScanPValueCloudCanvas(
@@ -474,8 +476,8 @@ void saveRangeScanCloudPlots(const std::vector<FitRangeScanPoint>& srPoints,
                 TCanvas* canvas = new TCanvas(
                     Form("c_%s_%s_p%.0f", ratioKey, rangeScanParamName(param), minPValue * 1000.0),
                     Form("%s %s p-value > %.2f", ratioLabel, rangeScanParamName(param), minPValue),
-                    1200,
-                    800
+                    900,
+                    980
                 );
 
                 drawRangeScanCloudCanvas(
@@ -598,7 +600,10 @@ void resultPlots(double bins[], size_t numBins){
             &scanCfgDR,
             nullptr,
             &srRangeScanPointsLevy,
-            &drRangeScanPointsLevy
+            &drRangeScanPointsLevy,
+            nullptr,
+            nullptr,
+            "corrected"
         );
 
         int j = 0;
@@ -653,7 +658,10 @@ void resultPlots(double bins[], size_t numBins){
             &scanCfgExpDR,
             nullptr,
             &srRangeScanPointsExp,
-            &drRangeScanPointsExp
+            &drRangeScanPointsExp,
+            nullptr,
+            nullptr,
+            "corrected"
         );
 
         bin_labels.push_back(binLabel);
@@ -665,12 +673,12 @@ void resultPlots(double bins[], size_t numBins){
         x[i] = i + 1.0;
     }
 
-    TCanvas* c1_R = new TCanvas("c1_R", "Single Ratio", 1200, 800);
-    TCanvas* c1_lambda = new TCanvas("c1_lambda", "Single Lambda", 1200, 800);
-    TCanvas* c2_R = new TCanvas("c2_R", "Double Ratio", 1200, 800);
-    TCanvas* c2_lambda = new TCanvas("c2_lambda", "Double Lambda", 1200, 800);
-    TCanvas* c1_pvalue = new TCanvas("c1_pvalue", "Single p-value", 1200, 800);
-    TCanvas* c2_pvalue = new TCanvas("c2_pvalue", "Double p-value", 1200, 800);
+    TCanvas* c1_R = new TCanvas("c1_R", "Single Ratio", 900, 980);
+    TCanvas* c1_lambda = new TCanvas("c1_lambda", "Single Lambda", 900, 980);
+    TCanvas* c2_R = new TCanvas("c2_R", "Double Ratio", 900, 980);
+    TCanvas* c2_lambda = new TCanvas("c2_lambda", "Double Lambda", 900, 980);
+    TCanvas* c1_pvalue = new TCanvas("c1_pvalue", "Single p-value", 900, 980);
+    TCanvas* c2_pvalue = new TCanvas("c2_pvalue", "Double p-value", 900, 980);
     c1_R->SetTopMargin(0.10);
     c1_lambda->SetTopMargin(0.10);
     c2_R->SetTopMargin(0.10);
@@ -977,7 +985,9 @@ void resultPlotsLevyAlpha1Seed(double bins[], size_t numBins){
             q1, q2,
             modeLCMS,
             fitMin, fitMax, fitMinBg,
-            plotXMin, plotXMax, plotYMin, plotYMax
+            plotXMin, plotXMax, plotYMin, plotYMax,
+            nullptr,
+            "corrected"
         );
 
         for (size_t j = 0; j < fitResults.results.size(); ++j) {
@@ -1011,10 +1021,10 @@ void resultPlotsLevyAlpha1Seed(double bins[], size_t numBins){
         x[i] = i + 1.0;
     }
 
-    TCanvas* c1_R = new TCanvas("c1_R_alpha1seed", "Single Ratio Levy Seed", 1200, 800);
-    TCanvas* c1_lambda = new TCanvas("c1_lambda_alpha1seed", "Single Lambda Levy Seed", 1200, 800);
-    TCanvas* c2_R = new TCanvas("c2_R_alpha1seed", "Double Ratio Levy Seed", 1200, 800);
-    TCanvas* c2_lambda = new TCanvas("c2_lambda_alpha1seed", "Double Lambda Levy Seed", 1200, 800);
+    TCanvas* c1_R = new TCanvas("c1_R_alpha1seed", "Single Ratio Levy Seed", 900, 980);
+    TCanvas* c1_lambda = new TCanvas("c1_lambda_alpha1seed", "Single Lambda Levy Seed", 900, 980);
+    TCanvas* c2_R = new TCanvas("c2_R_alpha1seed", "Double Ratio Levy Seed", 900, 980);
+    TCanvas* c2_lambda = new TCanvas("c2_lambda_alpha1seed", "Double Lambda Levy Seed", 900, 980);
     c1_R->SetTopMargin(0.10);
     c1_lambda->SetTopMargin(0.10);
     c2_R->SetTopMargin(0.10);
@@ -1092,13 +1102,224 @@ void resultPlotsLevyAlpha1Seed(double bins[], size_t numBins){
     std::cout << "Saved resultPlotsLevyAlpha1Seed log to: ./logs" << std::endl;
 }
 
-int main(){
+bool bestFitMatchesBin(const BestFitRange& bestFit, double binLow, double binHigh)
+{
+    return std::abs(bestFit.binLow - binLow) < 1e-6 &&
+           std::abs(bestFit.binHigh - binHigh) < 1e-6 &&
+           hasValidBestFitRange(bestFit);
+}
+
+void findBestFits(bool scanBestFits = true){
+        ControlVar selectedControlVar = ControlVar::CENTHF;
+        qMode modeLCMS = qMode::QLCMS;
+
+        Double_t etaMin = 0.95;
+        Double_t etaMax = -0.95;
+        Double_t ptMin  = 0.50;
+
+        std::vector<std::pair<FitFunctionType, FitInit>> models = {
+            {FitFunctionType::EXPONENTIAL, {{0.6, 4.0, 0.0, 0.0, 1.0}}},
+            {FitFunctionType::GAUSSIAN, {{0.6, 4.0, 0.0, 0.0, 1.0}}},
+            {FitFunctionType::DOUBLE_LEVY, {{0.6, 4.0, 1.5, 0.0, 1.0}}}
+        };
+
+        double plotXMin = 0.0;
+        double plotXMax = 0.5;
+
+        double plotYMin = 0.9;
+        double plotYMax = 2.1;
+
+        double fitMin = 0.02;
+        double fitMax = 0.2;
+        double fitMinBg = 0.2;
+
+        Double_t q1 = 6.82;
+        Double_t q2 = 8.4;
+
+        FitRangeScanConfig scanCfgSR;
+        scanCfgSR.fitType = FitFunctionType::DOUBLE_LEVY;
+
+        scanCfgSR.fitMinLow  = 0.05;
+        scanCfgSR.fitMinHigh = 0.10;
+        scanCfgSR.fitMinStep = 0.005;
+
+        scanCfgSR.fitMaxLow  = 0.10;
+        scanCfgSR.fitMaxHigh = 0.30;
+        scanCfgSR.fitMaxStep = 0.005;
+
+        scanCfgSR.pValueMin = 0.05;
+        scanCfgSR.chi2NDFTarget = 1.0;
+        scanCfgSR.outDir = "./data/fit_range_scan/";
+
+        // ===== Fit-range scan configuration (Double Ratio) =====
+        FitRangeScanConfig scanCfgDR = scanCfgSR;
+
+        // Configure HFsumET bin edges here. Adjacent values define each bin.
+        std::vector<double> hfSumETBins = {
+            3200.0, 3300.0, 3400.0, 3500.0, 3600.0, 3700.0, 3800.0
+        };
+
+        std::vector<BestFitRange> srBestFits;
+        std::vector<BestFitRange> drBestFits;
+        std::vector<FitRangeScanPoint> srScanPoints;
+        std::vector<FitRangeScanPoint> drScanPoints;
+        const FitModelConfig fitCfg = getFitModelConfig(scanCfgSR.fitType);
+        TString srBestFitTag = TString::Format("sr_%s_HFsumET", fitCfg.name);
+        TString drBestFitTag = TString::Format("dr_%s_HFsumET", fitCfg.name);
+
+        if (!scanBestFits) {
+            srBestFits = loadBestFitTable(scanCfgSR.outDir, srBestFitTag.Data());
+            drBestFits = loadBestFitTable(scanCfgDR.outDir, drBestFitTag.Data());
+
+            if (srBestFits.size() != hfSumETBins.size() - 1 ||
+                drBestFits.size() != hfSumETBins.size() - 1) {
+                std::cerr
+                    << "ERROR: Previous best-fit tables do not match the configured HFsumET bins. "
+                    << "Run './resultPlots bestFits scan' first or update hfSumETBins."
+                    << std::endl;
+                return;
+            }
+        }
+
+        for(size_t i = 0; i + 1 < hfSumETBins.size(); i++) {
+            double bin_low = hfSumETBins[i];
+            double bin_high = hfSumETBins[i + 1];
+
+            RatioBestFitRanges scannedRanges;
+            if (scanBestFits) {
+                std::cout
+                    << "Scanning best fit ranges for HFsumET "
+                    << bin_low << "-" << bin_high << std::endl;
+
+                scannedRanges = findDoubleRatioMixBestFitRanges(
+                    selectedControlVar,
+                    models,
+                    bin_low, bin_high,
+                    etaMin, etaMax, ptMin,
+                    q1, q2,
+                    modeLCMS,
+                    fitMinBg,
+                    scanCfgSR,
+                    scanCfgDR,
+                    nullptr,
+                    &srScanPoints,
+                    &drScanPoints,
+                    "corrected"
+                );
+
+                srBestFits.push_back(scannedRanges.singleRatio);
+                drBestFits.push_back(scannedRanges.doubleRatio);
+            } else {
+                std::cout
+                    << "Using previous best fit ranges for HFsumET "
+                    << bin_low << "-" << bin_high << std::endl;
+            }
+
+            const BestFitRange* srRange = nullptr;
+            const BestFitRange* drRange = nullptr;
+
+            if (scanBestFits) {
+                srRange = scannedRanges.hasSingleRatio ? &scannedRanges.singleRatio : nullptr;
+                drRange = scannedRanges.hasDoubleRatio ? &scannedRanges.doubleRatio : nullptr;
+            } else {
+                if (bestFitMatchesBin(srBestFits[i], bin_low, bin_high)) {
+                    srRange = &srBestFits[i];
+                }
+                if (bestFitMatchesBin(drBestFits[i], bin_low, bin_high)) {
+                    drRange = &drBestFits[i];
+                }
+            }
+
+            if (!srRange) {
+                std::cerr
+                    << "WARNING: No usable Single Ratio best fit range for HFsumET "
+                    << bin_low << "-" << bin_high
+                    << ". Falling back to default fit range." << std::endl;
+            }
+            if (!drRange) {
+                std::cerr
+                    << "WARNING: No usable Double Ratio best fit range for HFsumET "
+                    << bin_low << "-" << bin_high
+                    << ". Falling back to default fit range." << std::endl;
+            }
+
+            std::cout
+                << "Fitting HFsumET " << bin_low << "-" << bin_high
+                << " with SR range "
+                << (srRange ? srRange->fitMin : fitMin) << "-"
+                << (srRange ? srRange->fitMax : fitMax)
+                << " and DR range "
+                << (drRange ? drRange->fitMin : fitMin) << "-"
+                << (drRange ? drRange->fitMax : fitMax)
+                << std::endl;
+
+            doubleRatioMixFit(
+                selectedControlVar,
+                models,
+                bin_low, bin_high,
+                etaMin, etaMax, ptMin,
+                q1, q2,
+                modeLCMS,
+                fitMin, fitMax, fitMinBg,
+                plotXMin, plotXMax, plotYMin, plotYMax,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                srRange,
+                drRange,
+                "corrected"
+            );
+       }
+
+       if (scanBestFits) {
+           saveBestFitTable(
+               srBestFits,
+               scanCfgSR.outDir,
+               srBestFitTag.Data(),
+               "Single Ratio best fit ranges per HFsumET bin"
+           );
+           saveBestFitTable(
+               drBestFits,
+               scanCfgDR.outDir,
+               drBestFitTag.Data(),
+               "Double Ratio best fit ranges per HFsumET bin"
+           );
+
+           saveRangeScanCloudPlots(
+               srScanPoints,
+               drScanPoints,
+               hfSumETBins.data(),
+               hfSumETBins.size(),
+               scanCfgSR,
+               scanCfgDR
+           );
+       }
+
+}
+
+int main(int argc, char** argv){
     // to compile use:
     // g++ -std=c++17 -pthread resultPlots.cpp -o resultPlots `root-config --cflags --libs`
     // to run use:
     // ./resultPlots
+    // ./resultPlots bestFits scan
+    // ./resultPlots bestFits reuse
     ROOT::Math::MinimizerOptions::SetDefaultMinimizer("Minuit2");
     double bins[] = {3200.0, 3300.0, 3400.0, 3500.0, 3600.0, 3700.0, 3800.0};
+
+    std::string runMode = (argc > 1) ? argv[1] : "plots";
+    if (runMode == "bestFits") {
+        std::string bestFitMode = (argc > 2) ? argv[2] : "scan";
+        if (bestFitMode == "reuse" || bestFitMode == "previous") {
+            findBestFits(false);
+        } else {
+            findBestFits(true);
+        }
+        return 0;
+    }
+
     resultPlots(bins, sizeof(bins)/sizeof(bins[0]));
     //resultPlotsLevyAlpha1Seed(bins, sizeof(bins)/sizeof(bins[0]));
     return 0;

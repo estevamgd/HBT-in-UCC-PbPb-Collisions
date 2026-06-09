@@ -18,6 +18,10 @@ void whatRatio(const char* rationame) {
         {FitFunctionType::DOUBLE_LEVY, {{0.6, 4.0, 1.5, 0.0, 1.0}}}
     };
 
+    std::vector<double> centralityBins = {
+        3200.0, 3300.0, 3400.0, 3500.0, 3600.0, 3700.0, 3800.0
+    };
+
     double bin_low = 3700.0;
     double bin_high = 3800.0;
     
@@ -37,7 +41,7 @@ void whatRatio(const char* rationame) {
 
     // ===== Fit-range scan configuration (Single Ratio) =====
     FitRangeScanConfig scanCfgSR;
-    scanCfgSR.fitType = FitFunctionType::LEVY;
+    scanCfgSR.fitType = FitFunctionType::DOUBLE_LEVY;
 
     scanCfgSR.fitMinLow  = 0.05;
     scanCfgSR.fitMinHigh = 0.10;
@@ -83,30 +87,57 @@ void whatRatio(const char* rationame) {
         // Call the function for single ratio fit
     } else if (strcmp(rationame, "doubleRatio") == 0) {
         std::cout << "Performing Double Ratio fit..." << std::endl;
-        doubleRatioFit(
-            selectedControlVar,
-            models,
-            bin_low, bin_high,
-            etaMin, etaMax, ptMin,
-            q1, q2,
-            modeLCMS,
-            fitMin, fitMax, fitMinBg,
-            plotXMin, plotXMax, plotYMin, plotYMax,
-            &scanCfgSR,
-            &scanCfgDR
-        );
+        for (size_t i = 0; i + 1 < centralityBins.size(); ++i) {
+            doubleRatioFit(
+                selectedControlVar,
+                models,
+                centralityBins[i], centralityBins[i + 1],
+                etaMin, etaMax, ptMin,
+                q1, q2,
+                modeLCMS,
+                fitMin, fitMax, fitMinBg,
+                plotXMin, plotXMax, plotYMin, plotYMax,
+                &scanCfgSR,
+                &scanCfgDR
+            );
+        }
     } else if (strcmp(rationame, "doubleRatioMix") == 0) {
         std::cout << "Performing Double Ratio fit..." << std::endl;
-        doubleRatioMixFit(
-            selectedControlVar,
-            models,
-            bin_low, bin_high,
-            etaMin, etaMax, ptMin,
-            q1, q2,
-            modeLCMS,
-            fitMin, fitMax, fitMinBg,
-            plotXMin, plotXMax, plotYMin, plotYMax
-        );
+        for (size_t i = 0; i + 1 < centralityBins.size(); ++i) {
+            doubleRatioMixFit(
+                selectedControlVar,
+                models,
+                centralityBins[i], centralityBins[i + 1],
+                etaMin, etaMax, ptMin,
+                q1, q2,
+                modeLCMS,
+                fitMin, fitMax, fitMinBg,
+                plotXMin, plotXMax, plotYMin, plotYMax,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                "corrected",
+                "uncorrected"
+            );
+        }
+    } else if (strcmp(rationame, "histComparisonOS") == 0) {
+        std::cout << "Performing Double Ratio fit Comparison..." << std::endl;
+        for (size_t i = 0; i + 1 < centralityBins.size(); ++i) {
+            histComparisonOS(
+                selectedControlVar,
+                models,
+                centralityBins[i], centralityBins[i + 1],
+                etaMin, etaMax, ptMin,
+                q1, q2,
+                modeLCMS,
+                fitMin, fitMax, fitMinBg,
+                plotXMin, plotXMax, plotYMin, plotYMax
+            );
+        }
     } else if (strcmp(rationame, "DeltaEtaDeltaPhi") == 0) {
         std::cout << "Performing Delta Eta Delta Phi fit..." << std::endl;
         DeltaPhiDeltaEtaRatio(
@@ -135,7 +166,7 @@ int main() {
     // ./ratiosAndFits
     // Possible arguments: singleRatio, doubleRatio, doubleRatioMix, DeltaEtaDeltaPhi, QtQzQ0Q
     ROOT::Math::MinimizerOptions::SetDefaultMinimizer("Minuit2");
-    const char* rationames[] = {"singleRatio", "doubleRatioMix"};
+    const char* rationames[] = {"histComparisonOS"};
     
     for (const char* rationame : rationames) {
         whatRatio(rationame);

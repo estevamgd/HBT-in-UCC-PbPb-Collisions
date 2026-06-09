@@ -772,53 +772,66 @@ void drawCMSHeaders(
     if (!gPad) return;
 
     // ---- HARD RESET OF PAD STATE ----
-    gPad->SetTitle("");
-    gPad->SetName("");
-    gPad->SetGrid(0, 0);
-    gPad->SetTicks(1, 1);
-    gPad->Update();
+    gPad->Update(); // Ensure geometries are calculated
 
     const double yPos = 1.0 - gPad->GetTopMargin() + 0.01;
 
-    // ===== Left CMS label =====
+    // Set initial sizes
+    double baseSize = 0.04; // Standard CMS text size
+    double leftSize = baseSize;
+    double rightSize = baseSize * rightTextSizeFactor;
+
+    // ===== Initialize Left Text =====
     TLatex latexLeft;
     latexLeft.SetNDC();
     latexLeft.SetTextFont(42);
-    latexLeft.SetTextSize(0.035);
-    latexLeft.SetTextAlign(11);
+    latexLeft.SetTextAlign(11); // Bottom-Left
+    latexLeft.SetTitle(leftText);
+    latexLeft.SetTextSize(leftSize);
 
-    latexLeft.DrawLatex(
-        gPad->GetLeftMargin(),
-        yPos,
-        leftText
-    );
+    // ===== Initialize Right Text =====
+    TLatex latexRight;
+    latexRight.SetNDC();
+    latexRight.SetTextFont(42);
+    latexRight.SetTextAlign(31); // Bottom-Right
+    latexRight.SetTitle(rightText);
+    latexRight.SetTextSize(rightSize);
 
-    // ===== Right header =====
+    // ===== Dual Auto-Shrinking Logic =====
     if (rightText && rightText[0] != '\0') {
+        
+        // Convert User Coordinates to NDC scale
+        double padRangeX = gPad->GetX2() - gPad->GetX1();
+        if (padRangeX <= 0) padRangeX = 1.0; 
 
-        TLatex latexRight;
-        latexRight.SetNDC();
-        latexRight.SetTextFont(42);
-        latexRight.SetTextAlign(31);
+        // Get actual rendered widths in NDC
+        double leftWidthNDC = latexLeft.GetXsize() / padRangeX;
+        double rightWidthNDC = latexRight.GetXsize() / padRangeX;
 
-        const double xRight = 1.0 - gPad->GetRightMargin();
-        const double xLeft  = gPad->GetLeftMargin() + 0.25;
-        const double maxWidth = xRight - xLeft;
+        // Calculate available space: 1.0 - leftMargin - rightMargin - 2% gap
+        const double availableWidth = 1.0 - gPad->GetLeftMargin() - gPad->GetRightMargin() - 0.02;
 
-        double textSize = 0.04 * rightTextSizeFactor;
-        latexRight.SetTextSize(textSize);
+        // Loop to shrink both texts if they overlap
+        while ((leftWidthNDC + rightWidthNDC) > availableWidth && leftSize > 0.015) {
+            // Shrink by 5%
+            leftSize *= 0.95;
+            rightSize *= 0.95;
 
-        latexRight.SetTitle(rightText);
-        double textWidth = latexRight.GetXsize();
+            // Apply new sizes
+            latexLeft.SetTextSize(leftSize);
+            latexRight.SetTextSize(rightSize);
 
-        while (textWidth > maxWidth && textSize > 0.015) {
-            textSize *= 0.95;
-            latexRight.SetTextSize(textSize);
-            latexRight.SetTitle(rightText);
-            textWidth = latexRight.GetXsize();
+            // Re-evaluate widths
+            leftWidthNDC = latexLeft.GetXsize() / padRangeX;
+            rightWidthNDC = latexRight.GetXsize() / padRangeX;
         }
+    }
 
-        latexRight.DrawLatex(xRight, yPos, rightText);
+    // ===== Draw the text =====
+    latexLeft.DrawLatex(gPad->GetLeftMargin(), yPos, leftText);
+    
+    if (rightText && rightText[0] != '\0') {
+        latexRight.DrawLatex(1.0 - gPad->GetRightMargin(), yPos, rightText);
     }
 
     // ---- FINAL FLUSH ----

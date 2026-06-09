@@ -74,7 +74,7 @@ void getSingleRatio(Double_t q1, Double_t q2,
 
     std::cout << "Single Ratio histogram '" << outputHistName << "' created successfully." << std::endl;
 
-    TCanvas *cRatio = new TCanvas("cRatio", "Single Ratio", 1200, 800);
+    TCanvas *cRatio = new TCanvas("cRatio", "Single Ratio", 900, 980);
     cRatio->cd();
     cRatio->SetLeftMargin(0.12);
     cRatio->SetBottomMargin(0.12);

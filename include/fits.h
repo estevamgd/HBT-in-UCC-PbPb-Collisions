@@ -188,11 +188,12 @@ void saveFits(
     const char* histTittle = "; q_{inv} [GeV]; C(q_{inv}) = SS/OS",
     qMode mode = qMode::QINV,
     double plotXMin = 0.0, double plotXMax = 10.0,
-    double plotYMin = 0.9, double plotYMax = 2.1) {
+    double plotYMin = 0.9, double plotYMax = 2.1,
+    bool showResolutionLimit = false) {
     TH1D* histClone = (TH1D*)(hist->Clone("histClone"));
     gStyle->SetOptStat(0);     
     gStyle->SetPalette(kBlueRedYellow);
-    TCanvas* c = new TCanvas(canvasName, "Correlation Fits", 1200, 800);
+    TCanvas* c = new TCanvas(canvasName, "Correlation Fits", 900, 980);
     c->SetLeftMargin(0.12);
     c->SetBottomMargin(0.12);
 
@@ -210,6 +211,17 @@ void saveFits(
     line->SetLineWidth(2);
     line->Draw("SAME");
 
+    TLine* resolutionLine = nullptr;
+    if (showResolutionLimit &&
+        plotXMin <= reject_range_max &&
+        reject_range_max <= plotXMax) {
+        resolutionLine = new TLine(reject_range_max, plotYMin, reject_range_max, plotYMax);
+        resolutionLine->SetLineColor(kRed + 1);
+        resolutionLine->SetLineStyle(kDotted);
+        resolutionLine->SetLineWidth(3);
+        resolutionLine->Draw("SAME");
+    }
+
     TLegend* leg = new TLegend(0.55, 0.40, 0.88, 0.88);
     leg->SetTextFont(42);
     leg->SetTextSize(0.022);
@@ -220,6 +232,13 @@ void saveFits(
     leg->SetMargin(0.18);
     
     leg->AddEntry(histClone, "Data", "lep");
+    if (resolutionLine) {
+        leg->AddEntry(
+            resolutionLine,
+            Form("q < %.2f GeV: poor resolution", reject_range_max),
+            "l"
+        );
+    }
     leg->AddEntry((TObject*)nullptr, " ", "");
     
     Int_t fitIndex = 0;
@@ -270,6 +289,174 @@ void saveFits(
     TCanvas* canvases[] = {c};
     
     save_histograms(&histClone, 1, "./data/fit_correlation/", outputPrefix);
+    save_canvas_images(canvases, 1, "./imgs/test/fit_correlation/", outputPrefix, "png");
+    save_canvas_images(canvases, 1, "./imgs/test/fit_correlation/", outputPrefix, "pdf");
+
+    delete leg;
+    delete c;
+}
+
+void saveFitsComp(
+    TH1D* hist1,
+    TH1D* hist2,
+    const std::vector<FitOutput>& fits1,
+    const std::vector<FitOutput>& fits2,
+    const char* canvasName,
+    TString headerLabel,
+    const char* outputPrefix,
+    const char* histTittle = "; q_{inv} [GeV]; C(q_{inv}) = SS/OS",
+    qMode mode = qMode::QINV,
+    double plotXMin = 0.0, double plotXMax = 10.0,
+    double plotYMin = 0.9, double plotYMax = 2.1,
+    bool showResolutionLimit = false) {
+    TH1D* histClone1 = (TH1D*)(hist1->Clone("histClone"));
+    TH1D* histClone2 = (TH1D*)(hist2->Clone("histClone"));
+
+    gStyle->SetOptStat(0);     
+    gStyle->SetPalette(kBlueRedYellow);
+    TCanvas* c = new TCanvas(canvasName, "Correlation Fits", 900, 980);
+    c->SetLeftMargin(0.12);
+    c->SetBottomMargin(0.12);
+
+    histClone1->SetMarkerStyle(4);
+    histClone1->SetMarkerColor(kBlack);
+    histClone1->GetXaxis()->SetRangeUser(plotXMin, plotXMax);
+    histClone1->GetYaxis()->SetRangeUser(plotYMin, plotYMax);
+    histClone1->SetTitle(histTittle);
+    histClone1->Draw("E1 P");
+
+    histClone2->SetMarkerStyle(4);
+    histClone2->SetMarkerColor(kBlack);
+    histClone2->GetXaxis()->SetRangeUser(plotXMin, plotXMax);
+    histClone2->GetYaxis()->SetRangeUser(plotYMin, plotYMax);
+    histClone2->SetTitle(histTittle);
+    histClone2->Draw("E1 P SAME");
+    
+    TLine *line = new TLine(plotXMin, 1.0, plotXMax, 1.0); 
+
+    line->SetLineColor(kGray + 2);
+    line->SetLineStyle(kDashed);
+    line->SetLineWidth(2);
+    line->Draw("SAME");
+
+    TLine* resolutionLine = nullptr;
+    if (showResolutionLimit &&
+        plotXMin <= reject_range_max &&
+        reject_range_max <= plotXMax) {
+        resolutionLine = new TLine(reject_range_max, plotYMin, reject_range_max, plotYMax);
+        resolutionLine->SetLineColor(kRed + 1);
+        resolutionLine->SetLineStyle(kDotted);
+        resolutionLine->SetLineWidth(3);
+        resolutionLine->Draw("SAME");
+    }
+
+    TLegend* leg = new TLegend(0.55, 0.40, 0.88, 0.88);
+    leg->SetTextFont(42);
+    leg->SetTextSize(0.022);
+    leg->SetBorderSize(0);
+    leg->SetFillStyle(0);
+
+    leg->SetEntrySeparation(0.12);
+    leg->SetMargin(0.18);
+    
+    leg->AddEntry(histClone1, "Data", "lep");
+    leg->AddEntry(histClone2, "Data", "lep");
+    if (resolutionLine) {
+        leg->AddEntry(
+            resolutionLine,
+            Form("q < %.2f GeV: poor resolution", reject_range_max),
+            "l"
+        );
+    }
+    leg->AddEntry((TObject*)nullptr, " ", "");
+    
+    Int_t fitIndex = 0;
+    for (const auto& fit : fits1) {
+        fit.function->Draw("SAME");
+        fit.function->SetLineColor(colors[fitIndex]);
+        fit.function->SetLineStyle(lineStyles[0]);
+        fit.function->SetLineWidth(2);
+
+        leg->AddEntry(fit.function, fit.displayName.c_str(), "l");
+        
+        for (const auto& p : fit.params) {
+        leg->AddEntry(
+                (TObject*)nullptr,
+                Form(" %s = %.2f #pm %.2f%s",
+                     p.label.c_str(),
+                     fit.function->GetParameter(p.index),
+                     fit.function->GetParError(p.index),
+                     p.unit.c_str()),
+                ""
+            );
+        }
+        
+        leg->AddEntry(
+            (TObject*)nullptr,
+            Form("#chi^{2}/NDF = %.1f / %d",
+                 fit.result->Chi2(),
+                 fit.result->Ndf()),
+            ""
+        );
+
+        leg->AddEntry(
+            (TObject*)nullptr,
+            Form("p-value = %.5f", fit.result->Prob()),
+            ""
+        );
+
+        leg->AddEntry((TObject*)nullptr, " ", "");
+        fitIndex++;
+    }
+
+    for (const auto& fit : fits2) {
+        fit.function->Draw("SAME");
+        fit.function->SetLineColor(colors[fitIndex]);
+        fit.function->SetLineStyle(lineStyles[0]);
+        fit.function->SetLineWidth(2);
+
+        leg->AddEntry(fit.function, fit.displayName.c_str(), "l");
+        
+        for (const auto& p : fit.params) {
+        leg->AddEntry(
+                (TObject*)nullptr,
+                Form(" %s = %.2f #pm %.2f%s",
+                     p.label.c_str(),
+                     fit.function->GetParameter(p.index),
+                     fit.function->GetParError(p.index),
+                     p.unit.c_str()),
+                ""
+            );
+        }
+        
+        leg->AddEntry(
+            (TObject*)nullptr,
+            Form("#chi^{2}/NDF = %.1f / %d",
+                 fit.result->Chi2(),
+                 fit.result->Ndf()),
+            ""
+        );
+
+        leg->AddEntry(
+            (TObject*)nullptr,
+            Form("p-value = %.5f", fit.result->Prob()),
+            ""
+        );
+
+        leg->AddEntry((TObject*)nullptr, " ", "");
+        fitIndex++;
+    }
+    
+    leg->Draw();
+    double sizeFactor = 1.0;
+    if (headerLabel.Length() > 40) sizeFactor = 0.8;
+    if (headerLabel.Length() > 60) sizeFactor = 0.7;
+    drawCMSHeaders("#bf{CMS} #it{Work in Progress}", headerLabel, sizeFactor);
+
+    TCanvas* canvases[] = {c};
+    
+    save_histograms(&histClone1, 1, "./data/fit_correlation/", outputPrefix);
+    save_histograms(&histClone2, 1, "./data/fit_correlation/", outputPrefix);
     save_canvas_images(canvases, 1, "./imgs/test/fit_correlation/", outputPrefix, "png");
     save_canvas_images(canvases, 1, "./imgs/test/fit_correlation/", outputPrefix, "pdf");
 

@@ -6,7 +6,9 @@
 #include "../include/my_func.h"
 #include "../include/fits.h"
 #include "../include/fitRangeScan.h"
+#include <cmath>
 #include <stdexcept>
+#include "TGaxis.h"
 
 
 struct MultipleFitResults { 
@@ -18,6 +20,13 @@ struct AlphaSeedFitOutput {
     FitOutput fixedAlphaFit;
     FitOutput freeAlphaFit;
     FitInit freeAlphaInit;
+};
+
+struct RatioBestFitRanges {
+    BestFitRange singleRatio;
+    BestFitRange doubleRatio;
+    bool hasSingleRatio = false;
+    bool hasDoubleRatio = false;
 };
 
 inline FitInit findModelInitOrDefault(
@@ -32,6 +41,258 @@ inline FitInit findModelInitOrDefault(
     }
 
     return fallback;
+}
+
+inline bool findModelInit(
+    const std::vector<std::pair<FitFunctionType, FitInit>>& models,
+    FitFunctionType type,
+    FitInit& fitInit)
+{
+    for (const auto& model : models) {
+        if (model.first == type) {
+            fitInit = model.second;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+inline double selectedFitMin(double fallback, const BestFitRange* bestFit)
+{
+    return (bestFit && hasValidBestFitRange(*bestFit)) ? bestFit->fitMin : fallback;
+}
+
+inline double selectedFitMax(double fallback, const BestFitRange* bestFit)
+{
+    return (bestFit && hasValidBestFitRange(*bestFit)) ? bestFit->fitMax : fallback;
+}
+
+inline TString signalMixSearchPattern(const char* qmodename,
+                                      const char* selectionVarName,
+                                      double etaMin,
+                                      double bin_low,
+                                      double bin_high,
+                                      const char* fileName = nullptr,
+                                      const char* matchTag = nullptr)
+{
+    if (fileName) {
+        return TString::Format(
+            "./data/signal_mix/"
+            "%s_eta-abs%.2f_%s_%d-%d_cent%dto%d-%s.root",
+            qmodename,
+            etaMin,
+            selectionVarName,
+            (int)bin_low,
+            (int)bin_high,
+            (int)bin_low,
+            (int)bin_high,
+            fileName
+        );
+    }
+
+    TString tagPattern = "*";
+    if (matchTag && matchTag[0] != '\0') {
+        tagPattern = TString::Format("*%s*", matchTag);
+    }
+
+    return TString::Format(
+        "./data/signal_mix/"
+        "%s_eta-abs%g_%s_%g-%g%scent%dto%d*.root",
+        qmodename,
+        etaMin,
+        selectionVarName,
+        bin_low,
+        bin_high,
+        tagPattern.Data(),
+        (int)bin_low,
+        (int)bin_high
+    );
+}
+
+inline TString signalMixSearchPatternWhere(const char* qmodename,
+                                      const char* selectionVarName,
+                                      double etaMin,
+                                      double bin_low,
+                                      double bin_high,
+                                      const char* location,
+                                      const char* fileName = nullptr,
+                                      const char* matchTag = nullptr)
+{
+    if (fileName) {
+        return TString::Format(
+            "%s/%s_eta-abs%.2f_%s_%d-%d_cent%dto%d-%s.root",
+            location,
+            qmodename,
+            etaMin,
+            selectionVarName,
+            (int)bin_low,
+            (int)bin_high,
+            (int)bin_low,
+            (int)bin_high,
+            fileName
+        );
+    }
+
+    TString tagPattern = "*";
+    if (matchTag && matchTag[0] != '\0') {
+        tagPattern = TString::Format("*%s*", matchTag);
+    }
+
+    return TString::Format(
+        "%s/%s_eta-abs%g_%s_%g-%g%scent%dto%d*.root",
+        location,
+        qmodename,
+        etaMin,
+        selectionVarName,
+        bin_low,
+        bin_high,
+        tagPattern.Data(),
+        (int)bin_low,
+        (int)bin_high
+    );
+}
+
+inline TString resolveSignalMixSearchPattern(const char* qmodename,
+                                             const char* selectionVarName,
+                                             double etaMin,
+                                             double bin_low,
+                                             double bin_high,
+                                             const char* fileName = nullptr,
+                                             const char* matchTag = nullptr,
+                                             bool allowLegacyFallback = true)
+{
+    TString taggedPattern = signalMixSearchPattern(
+        qmodename,
+        selectionVarName,
+        etaMin,
+        bin_low,
+        bin_high,
+        fileName,
+        matchTag
+    );
+
+    if (!findFile(taggedPattern).IsNull()) {
+        return taggedPattern;
+    }
+
+    if (!allowLegacyFallback || fileName || !matchTag || matchTag[0] == '\0') {
+        return taggedPattern;
+    }
+
+    TString legacyPattern = signalMixSearchPattern(
+        qmodename,
+        selectionVarName,
+        etaMin,
+        bin_low,
+        bin_high
+    );
+
+    if (!findFile(legacyPattern).IsNull()) {
+        std::cout
+            << "No tagged file found for '" << matchTag
+            << "'. Falling back to legacy pattern: "
+            << legacyPattern << std::endl;
+        return legacyPattern;
+    }
+
+    return taggedPattern;
+}
+
+inline TString resolveSignalMixSearchPatternWhere(const char* qmodename,
+                                             const char* selectionVarName,
+                                             double etaMin,
+                                             double bin_low,
+                                             double bin_high,
+                                             const char* location,
+                                             const char* fileName = nullptr,
+                                             const char* matchTag = nullptr,
+                                             bool allowLegacyFallback = true)
+{
+    TString taggedPattern = signalMixSearchPatternWhere(
+        qmodename,
+        selectionVarName,
+        etaMin,
+        bin_low,
+        bin_high,
+        location,
+        fileName,
+        matchTag
+    );
+
+    if (!findFile(taggedPattern).IsNull()) {
+        return taggedPattern;
+    }
+
+    if (!allowLegacyFallback || fileName || !matchTag || matchTag[0] == '\0') {
+        return taggedPattern;
+    }
+
+    TString legacyPattern = signalMixSearchPatternWhere(
+        qmodename,
+        selectionVarName,
+        etaMin,
+        bin_low,
+        bin_high,
+        location
+    );
+
+    if (!findFile(legacyPattern).IsNull()) {
+        std::cout
+            << "No tagged file found for '" << matchTag
+            << "'. Falling back to legacy pattern: "
+            << legacyPattern << std::endl;
+        return legacyPattern;
+    }
+
+    return taggedPattern;
+}
+
+inline TH1D* buildDoubleRatioMixHistogram(const TString& searchPattern,
+                                          Double_t q1,
+                                          Double_t q2,
+                                          double fitMinBG,
+                                          const char* singleRatioName,
+                                          const char* doubleRatioName,
+                                          const char* normalizationCheckPrefix = nullptr)
+{
+    TH1D* q_sigHist = getHistogram(searchPattern.Data(), "hSigSS");
+    TH1D* q_mixHist = getHistogram(searchPattern.Data(), "hMixSS");
+
+    if (!q_sigHist || !q_mixHist) {
+        delete q_sigHist;
+        delete q_mixHist;
+        return nullptr;
+    }
+
+    TH1D* singleRatio = histhistRatioWithComp(
+        q_sigHist, q_mixHist, q1, q2, singleRatioName, normalizationCheckPrefix
+    );
+
+    if (!singleRatio) {
+        delete q_sigHist;
+        delete q_mixHist;
+        return nullptr;
+    }
+
+    FitInit bgInit{{1.0, 0.1, 2.0, 0.1, 2.0}};
+    TFitResultPtr bgRes;
+    TF1* bgFit = fitHistogram(
+        singleRatio,
+        &bgRes,
+        FitFunctionType::BACKGROUND,
+        bgInit,
+        fitMinBG
+    );
+
+    TH1D* doubleRatio = histfuncRatio(singleRatio, bgFit, doubleRatioName);
+
+    delete bgFit;
+    delete q_sigHist;
+    delete q_mixHist;
+    delete singleRatio;
+
+    return doubleRatio;
 }
 
 inline AlphaSeedFitOutput fitDoubleLevyAlphaOneThenFreeDetailed(
@@ -143,7 +404,9 @@ void doubleRatioFit(ControlVar selectedControlVar,
                     const FitRangeScanConfig* scanCfgDR = nullptr,
                     const char* fileName = nullptr,
                     std::vector<FitRangeScanPoint>* scanPointsSR = nullptr,
-                    std::vector<FitRangeScanPoint>* scanPointsDR = nullptr)
+                    std::vector<FitRangeScanPoint>* scanPointsDR = nullptr,
+                    const BestFitRange* bestFitRangeSR = nullptr,
+                    const BestFitRange* bestFitRangeDR = nullptr)
 {
     const char* qmodename = (mode == qMode::QINV) ? "qinv" : "qlcms";
     const char* selectionVarName = getSelVarName(selectedControlVar);
@@ -186,11 +449,13 @@ void doubleRatioFit(ControlVar selectedControlVar,
 
     // ===== Single Ratio Fits ===== //
     std::vector<std::pair<FitFunctionType, FitInit>> models1 = models;
+    const double srFitMin = selectedFitMin(fitMin, bestFitRangeSR);
+    const double srFitMax = selectedFitMax(fitMax, bestFitRangeSR);
     
     auto fits1 = fitHistogramMultiple(
         singleRatio,
         models1,
-        fitMin, fitMax
+        srFitMin, srFitMax
     );
 
     // ===== Scan on Single Ratio =====
@@ -222,7 +487,7 @@ void doubleRatioFit(ControlVar selectedControlVar,
         (mode == qMode::QLCMS)
             ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = SS/OS"
             : "; q_{inv} [GeV]; C_{2}(q_{inv}) = SS/OS",
-        mode, plotXMin, plotXMax, plotYMin, plotYMax);
+        mode, plotXMin, plotXMax, plotYMin, plotYMax, true);
     
     // ===== Background Fit ===== //
     FitInit bgInit{{1.0, 0.1, 2.0, 0.1, 2.0}};
@@ -272,11 +537,13 @@ void doubleRatioFit(ControlVar selectedControlVar,
 
     // ===== Final Fits ===== //
     std::vector<std::pair<FitFunctionType, FitInit>> models2 = models;
+    const double drFitMin = selectedFitMin(fitMin, bestFitRangeDR);
+    const double drFitMax = selectedFitMax(fitMax, bestFitRangeDR);
     
     auto fits = fitHistogramMultiple(
         doubleRatio,
         models2,
-        fitMin, fitMax
+        drFitMin, drFitMax
     );
     
     // ===== Draw & Save once ===== //
@@ -289,7 +556,7 @@ void doubleRatioFit(ControlVar selectedControlVar,
         (mode == qMode::QLCMS)
             ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Data/Fit"
             : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Data/Fit",
-        mode, plotXMin, plotXMax, plotYMin, plotYMax);
+        mode, plotXMin, plotXMax, plotYMin, plotYMax, true);
     
     // ===== Scan on Double Ratio =====
     const char* subtitleDR =  "Double Ratio";
@@ -336,36 +603,51 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
                     const FitRangeScanConfig* scanCfgDR = nullptr,
                     const char* fileName = nullptr,
                     std::vector<FitRangeScanPoint>* scanPointsSR = nullptr,
-                    std::vector<FitRangeScanPoint>* scanPointsDR = nullptr)
+                    std::vector<FitRangeScanPoint>* scanPointsDR = nullptr,
+                    const BestFitRange* bestFitRangeSR = nullptr,
+                    const BestFitRange* bestFitRangeDR = nullptr,
+                    const char* fileMatchTag = nullptr,
+                    const char* comparisonFileMatchTag = nullptr,
+                    const char* comparisonFileName = nullptr)
 {   
     const char* qmodename = (mode == qMode::QINV) ? "qinv" : "qlcms";
     const char* selectionVarName = getSelVarName(selectedControlVar);
-    TString searchPattern;
-
-    if (!fileName) {
-        searchPattern = TString::Format(
-            "./data/signal_mix/"
-            "%s_eta-abs%.2f_CENTHF_%d-%d_cent%dto%d*.root",
-            qmodename,etaMin, (int)bin_low, (int)bin_high, (int)bin_low, (int)bin_high 
-        );
-    } else {
-        searchPattern = TString::Format(
-            "./data/signal_mix/"
-            "%s_eta-abs%.2f_CENTHF_%d-%d_cent%dto%d-%s.root",
-            qmodename,etaMin,(int)bin_low, (int)bin_high, (int)bin_low, (int)bin_high, fileName 
-        );
-    }
+    TString searchPattern = resolveSignalMixSearchPattern(
+        qmodename,
+        selectionVarName,
+        etaMin,
+        bin_low,
+        bin_high,
+        fileName,
+        fileMatchTag
+    );
 
     const char* name_sigHist = "hSigSS";
     const char* name_mixHist = "hMixSS";
     
     TH1D* q_sigHist_cor = getHistogram(searchPattern.Data(), name_sigHist);
     TH1D* q_mixHist_cor = getHistogram(searchPattern.Data(), name_mixHist);
+
+    if (!q_sigHist_cor || !q_mixHist_cor) {
+        std::cerr
+            << "Skipping doubleRatioMixFit for " << qmodename << " "
+            << selectionVarName << " " << bin_low << "-" << bin_high
+            << " because the input histograms are missing." << std::endl;
+        delete q_sigHist_cor;
+        delete q_mixHist_cor;
+        return MultipleFitResults{};
+    }
     
     // ===== Single ratio ===== //
     TH1D* singleRatio = histhistRatioWithComp(
         q_sigHist_cor, q_mixHist_cor, q1, q2, "sr_cor", "testMix"
     );
+
+    if (!singleRatio) {
+        delete q_sigHist_cor;
+        delete q_mixHist_cor;
+        return MultipleFitResults{};
+    }
 
     saveRatio(singleRatio, 
         Form("sr_cor_%s_%s_%.0f-%.0f", qmodename, selectionVarName, bin_low, bin_high), 
@@ -379,11 +661,13 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
 
     // ===== Single Ratio Fits ===== //
     std::vector<std::pair<FitFunctionType, FitInit>> models1 = models;
+    const double srFitMin = selectedFitMin(fitMin, bestFitRangeSR);
+    const double srFitMax = selectedFitMax(fitMax, bestFitRangeSR);
     
     auto fits1 = fitHistogramMultiple(
         singleRatio,
         models1,
-        fitMin, fitMax
+        srFitMin, srFitMax
     );
 
     // ===== Scan on Single Ratio =====
@@ -415,7 +699,7 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
         (mode == qMode::QLCMS)
             ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Sig/Mix"
             : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Sig/Mix",
-        mode, plotXMin, plotXMax, plotYMin, plotYMax);
+        mode, plotXMin, plotXMax, plotYMin, plotYMax, true);
     
     // ===== Background Fit ===== //
     FitInit bgInit{{1.0, 0.1, 2.0, 0.1, 2.0}};
@@ -465,11 +749,13 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
 
     // ===== Final Fits ===== //
     std::vector<std::pair<FitFunctionType, FitInit>> models2 = models;
+    const double drFitMin = selectedFitMin(fitMin, bestFitRangeDR);
+    const double drFitMax = selectedFitMax(fitMax, bestFitRangeDR);
     
     auto fits = fitHistogramMultiple(
         doubleRatio,
         models2,
-        fitMin, fitMax
+        drFitMin, drFitMax
     );
     
     // ===== Draw & Save once ===== //
@@ -482,7 +768,7 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
         (mode == qMode::QLCMS)
             ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Data/Fit"
             : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Data/Fit",
-        mode, plotXMin, plotXMax, plotYMin, plotYMax);
+        mode, plotXMin, plotXMax, plotYMin, plotYMax, true);
     
     // ===== Scan on Double Ratio =====
     const char* subtitleDR =  "Double Ratio";
@@ -528,9 +814,363 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
     delete q_mixHist_cor;
     delete singleRatio;
     delete doubleRatio;
-
     return multiResults;
     
+}
+
+void histComparisonOS(ControlVar selectedControlVar,
+                    std::vector<std::pair<FitFunctionType, FitInit>> models,
+                    double bin_low, double bin_high,
+                    Double_t etaMin, Double_t etaMax,
+                    Double_t ptMin,
+                    Double_t q1, Double_t q2,
+                    qMode mode,
+                    double fitMin = 0.0, double fitMax = 10.0, double fitMinBG = 0.15,
+                    double plotXMin = 0.0, double plotXMax = 10.0, 
+                    double plotYMin = 0.0, double plotYMax = 2.1,
+                    const FitRangeScanConfig* scanCfgSR = nullptr,
+                    const FitRangeScanConfig* scanCfgDR = nullptr,
+                    const char* fileName = nullptr,
+                    std::vector<FitRangeScanPoint>* scanPointsSR = nullptr,
+                    std::vector<FitRangeScanPoint>* scanPointsDR = nullptr,
+                    const BestFitRange* bestFitRangeSR = nullptr,
+                    const BestFitRange* bestFitRangeDR = nullptr,
+                    const char* fileMatchTag = nullptr,
+                    const char* comparisonFileMatchTag = nullptr,
+                    const char* comparisonFileName = nullptr){
+    
+    const char* qmodenameSS = "qlcms";
+    const char* qmodenameOS = "qlcms_OS";
+    static const char* selectionVarName = getSelVarName(selectedControlVar);
+
+    TString searchPatternSS = resolveSignalMixSearchPatternWhere(
+        "qlcms", "CENTHF", 0.95, bin_low, bin_high,
+        "./data/signal_mix/set_2"
+    );
+
+    TString searchPatternOS = resolveSignalMixSearchPatternWhere(
+        "qlcms_OS", "CENTHF", 0.95, bin_low, bin_high,
+        "./data/signal_mix/set_2"
+    );
+
+    const char* name_SigSSHist = "hSigSS";
+    const char* name_MixSSHist = "hMixSS";
+    const char* name_SigOSHist = "hSigOS";
+    const char* name_MixOSHist = "hMixOS";
+
+    TH1D* q_sigHist_ss = getHistogram(searchPatternSS.Data(), name_SigSSHist);
+    TH1D* q_mixHist_ss = getHistogram(searchPatternSS.Data(), name_MixSSHist);
+    TH1D* q_sigHist_os = getHistogram(searchPatternOS.Data(), name_SigOSHist);
+    TH1D* q_mixHist_os = getHistogram(searchPatternOS.Data(), name_MixOSHist);
+
+    if (!q_sigHist_ss || !q_sigHist_os) {
+        std::cerr << "Error: Could not retrieve histograms for comparison." << std::endl;
+        delete q_sigHist_ss;
+        delete q_sigHist_os;
+        return;
+    }
+
+    if (!q_mixHist_ss || !q_mixHist_os) {
+        std::cerr << "Error: Could not retrieve histograms for comparison." << std::endl;
+        delete q_mixHist_ss;
+        delete q_mixHist_os;
+        return;
+    }
+
+    TCanvas* canvas = new TCanvas("canvas", "Histogram Comparison", 900, 900);
+    gStyle->SetOptStat(0);     
+    TGaxis::SetExponentOffset(-0.07, 0.00, "y");
+    
+// --- Setup Old Histogram (Red) ---
+    q_sigHist_ss->SetFillColorAlpha(kRed, 0.2);
+    q_sigHist_ss->SetFillStyle(1001); // <--- Add this line! 1001 = Solid Fill
+    q_sigHist_ss->SetLineColor(kRed);
+    q_sigHist_ss->SetBarWidth(0.4);   
+    q_sigHist_ss->SetBarOffset(0.1);  
+    q_sigHist_ss->Draw("BF");
+
+    // --- Setup New Histogram (Blue) ---
+    q_sigHist_os->SetFillColorAlpha(kBlue, 0.2);
+    q_sigHist_os->SetFillStyle(1001); // <--- Add this line!
+    q_sigHist_os->SetLineColor(kBlue);
+    q_sigHist_os->SetBarWidth(0.4);   
+    q_sigHist_os->SetBarOffset(0.5);  
+    q_sigHist_os->Draw("BF SAME");
+
+    TLegend* legend = new TLegend(0.68, 0.78, 0.90, 0.88);
+    legend->SetBorderSize(0);
+    legend->AddEntry(q_sigHist_ss, "SS Signal", "lep");   
+    legend->AddEntry(q_sigHist_os, "OS Signal", "lep");
+    legend->Draw();
+
+    drawCMSHeaders("#bf{CMS} #it{Work in Progress}", Form("PbPb 2.76 TeV | Comparison Bin: %.2f - %.2f", bin_low, bin_high));
+
+    canvas->SaveAs(Form("./imgs/test/Comparison/%.2f_vs_%.2f_histogram_comparison_OS.png", bin_low, bin_high));
+
+    delete legend;
+    delete canvas;
+
+    // ===== Single ratio ===== //
+    TH1D* singleRatioSS = histhistRatioWithComp(
+        q_sigHist_ss, q_mixHist_ss, q1, q2, "sr_cor", "testMix"
+    );
+
+    TH1D* singleRatioOS = histhistRatioWithComp(
+        q_sigHist_os, q_mixHist_os, q1, q2, "sr_cor", "testMix"
+    );
+
+    if (!singleRatioSS) {
+        delete q_sigHist_ss;
+        delete q_mixHist_ss;
+        return;
+    }
+    if (!singleRatioOS) {
+        delete q_sigHist_os;
+        delete q_mixHist_os;
+        return;
+    }
+
+    saveRatioComparison(singleRatioSS, singleRatioOS,
+        Form("sr_cor_%s_%s_%.0f-%.0f", qmodenameSS, selectionVarName, bin_low, bin_high),
+        plotXMin, plotXMax, plotYMin, plotYMax,
+        "SS_Single_Ratio", "OS_Single_Ratio",
+        Form("PbPb 2.76 TeV | Single Ratio: %.0f-%.0f", bin_low, bin_high),
+        (mode == qMode::QLCMS)
+            ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Data/Fit"
+            : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Data/Fit",
+        "SS Single Ratio", "OS Single Ratio"
+
+    );
+
+    // ===== Single Ratio Fits ===== //
+    std::vector<std::pair<FitFunctionType, FitInit>> models1 = models;
+    const double srFitMin = selectedFitMin(fitMin, bestFitRangeSR);
+    const double srFitMax = selectedFitMax(fitMax, bestFitRangeSR);
+    
+    auto fits1SS = fitHistogramMultiple(
+        singleRatioSS,
+        models1,
+        srFitMin, srFitMax
+    );
+
+    auto fits1OS = fitHistogramMultiple(
+        singleRatioOS,
+        models1,
+        srFitMin, srFitMax
+    );
+
+    // ===== Scan on Single Ratio =====
+    const char* subtitleSRSS =  "Single Ratio";
+    if (scanCfgSR) {
+        for (const auto& m : models1) {
+            if (m.first == scanCfgSR->fitType) {
+                fitRangeScanHistogram(
+                    singleRatioSS,
+                    *scanCfgSR,
+                    m.second,
+                    subtitleSRSS,
+                    scanPointsSR,
+                    bin_low,
+                    bin_high
+                );
+                break;
+            }
+        }
+    }
+
+    const char* subtitleSROS =  "Single Ratio";
+    if (scanCfgSR) {
+        for (const auto& m : models1) {
+            if (m.first == scanCfgSR->fitType) {
+                fitRangeScanHistogram(
+                    singleRatioOS,
+                    *scanCfgSR,
+                    m.second,
+                    subtitleSROS,
+                    scanPointsSR,
+                    bin_low,
+                    bin_high
+                );
+                break;
+            }
+        }
+    }
+
+    saveFitsComp(
+        singleRatioSS, singleRatioOS,
+        fits1SS, fits1OS,
+        "c_single_ratio_fits",
+        Form("PbPb 2.76 TeV | Single Ratio | %s: %.0f-%.0f", selectionVarName, bin_low, bin_high),
+        Form("fit_%s_%s_%.0f-%.0f", qmodenameSS, selectionVarName, bin_low, bin_high),
+        (mode == qMode::QLCMS)
+            ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Sig/Mix"
+            : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Sig/Mix",
+        mode, plotXMin, plotXMax, plotYMin, plotYMax, true);
+
+        // ===== Background Fit ===== //
+    FitInit bgInit{{1.0, 0.1, 2.0, 0.1, 2.0}};
+    TFitResultPtr bgRes;
+    std::vector<std::pair<FitFunctionType, FitInit>> bgModel = {
+        {FitFunctionType::BACKGROUND, bgInit}
+    };
+    
+    auto fitBgSS = fitHistogramMultiple(
+        singleRatioSS,
+        bgModel,
+        fitMinBG
+    );
+
+    TF1* bgFitSS = fitHistogram(
+        singleRatioSS,
+        &bgRes,
+        FitFunctionType::BACKGROUND,
+        bgInit,
+        fitMinBG
+    );
+
+    auto fitBgOS = fitHistogramMultiple(
+        singleRatioOS,
+        bgModel,
+        fitMinBG
+    );
+
+    TF1* bgFitOS = fitHistogram(
+        singleRatioOS,
+        &bgRes,
+        FitFunctionType::BACKGROUND,
+        bgInit,
+        fitMinBG
+    );
+
+    saveFitsComp(
+        singleRatioSS, singleRatioOS,
+        fitBgSS, fitBgOS,
+        "c_single_ratio_fits",
+        Form("PbPb 2.76 TeV | Single Ratio | %s: %.0f-%.0f", selectionVarName, bin_low, bin_high),
+        Form("fit_%s_%s_%.0f-%.0f", qmodenameSS, selectionVarName, bin_low, bin_high),
+        (mode == qMode::QLCMS)
+            ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Sig/Mix"
+            : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Sig/Mix",
+        mode, plotXMin, plotXMax, plotYMin, plotYMax, true);
+
+    // ===== Double Ratio ===== //
+    TH1D* doubleRatioSS = histfuncRatio(singleRatioSS, bgFitSS, "dr_cor");
+    TH1D* doubleRatioOS = histfuncRatio(singleRatioOS, bgFitOS, "dr_cor");
+
+    saveRatioComparison(doubleRatioSS, doubleRatioOS,
+        Form("dr_cor_%s_%s_%.0f-%.0f", qmodenameSS, selectionVarName, bin_low, bin_high),
+        plotXMin, plotXMax, plotYMin, plotYMax,
+        "SS_Double_Ratio", "OS_Double_Ratio",
+        Form("PbPb 2.76 TeV | Double Ratio: %.0f-%.0f", bin_low, bin_high),
+        (mode == qMode::QLCMS)
+            ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Data/Fit"
+            : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Data/Fit",
+        "SS Double Ratio", "OS Double Ratio"
+
+    );
+
+    delete singleRatioSS;
+    delete singleRatioOS;
+    delete q_mixHist_ss;
+    delete q_mixHist_os;
+    delete q_sigHist_ss;
+    delete q_sigHist_os;
+
+}
+
+RatioBestFitRanges findDoubleRatioMixBestFitRanges(
+                    ControlVar selectedControlVar,
+                    std::vector<std::pair<FitFunctionType, FitInit>> models,
+                    double bin_low, double bin_high,
+                    Double_t etaMin, Double_t etaMax,
+                    Double_t ptMin,
+                    Double_t q1, Double_t q2,
+                    qMode mode,
+                    double fitMinBG,
+                    const FitRangeScanConfig& scanCfgSR,
+                    const FitRangeScanConfig& scanCfgDR,
+                    const char* fileName = nullptr,
+                    std::vector<FitRangeScanPoint>* scanPointsSR = nullptr,
+                    std::vector<FitRangeScanPoint>* scanPointsDR = nullptr,
+                    const char* fileMatchTag = nullptr)
+{
+    RatioBestFitRanges bestRanges;
+    const char* qmodename = (mode == qMode::QINV) ? "qinv" : "qlcms";
+    const char* selectionVarName = getSelVarName(selectedControlVar);
+    TString searchPattern = resolveSignalMixSearchPattern(
+        qmodename,
+        selectionVarName,
+        etaMin,
+        bin_low,
+        bin_high,
+        fileName,
+        fileMatchTag
+    );
+
+    TH1D* q_sigHist_cor = getHistogram(searchPattern.Data(), "hSigSS");
+    TH1D* q_mixHist_cor = getHistogram(searchPattern.Data(), "hMixSS");
+
+    if (!q_sigHist_cor || !q_mixHist_cor) {
+        delete q_sigHist_cor;
+        delete q_mixHist_cor;
+        return bestRanges;
+    }
+
+    TH1D* singleRatio = histhistRatioWithComp(
+        q_sigHist_cor, q_mixHist_cor, q1, q2, "sr_cor_best_range", "testMix"
+    );
+
+    FitInit srScanInit;
+    if (findModelInit(models, scanCfgSR.fitType, srScanInit)) {
+        bestRanges.singleRatio = findBestFitBin(
+            singleRatio,
+            scanCfgSR,
+            srScanInit,
+            "Single Ratio",
+            scanPointsSR,
+            bin_low,
+            bin_high
+        );
+        bestRanges.hasSingleRatio = hasValidBestFitRange(bestRanges.singleRatio);
+    } else {
+        std::cerr << "ERROR: No scan model configured for Single Ratio fit type\n";
+    }
+
+    FitInit bgInit{{1.0, 0.1, 2.0, 0.1, 2.0}};
+    TFitResultPtr bgRes;
+    TF1* bgFit = fitHistogram(
+        singleRatio,
+        &bgRes,
+        FitFunctionType::BACKGROUND,
+        bgInit,
+        fitMinBG
+    );
+
+    TH1D* doubleRatio = histfuncRatio(singleRatio, bgFit, "dr_cor_best_range");
+
+    FitInit drScanInit;
+    if (findModelInit(models, scanCfgDR.fitType, drScanInit)) {
+        bestRanges.doubleRatio = findBestFitBin(
+            doubleRatio,
+            scanCfgDR,
+            drScanInit,
+            "Double Ratio",
+            scanPointsDR,
+            bin_low,
+            bin_high
+        );
+        bestRanges.hasDoubleRatio = hasValidBestFitRange(bestRanges.doubleRatio);
+    } else {
+        std::cerr << "ERROR: No scan model configured for Double Ratio fit type\n";
+    }
+
+    delete bgFit;
+    delete q_sigHist_cor;
+    delete q_mixHist_cor;
+    delete singleRatio;
+    delete doubleRatio;
+
+    return bestRanges;
 }
 
 MultipleFitResults doubleRatioMixFitLevyAlphaOneSeed(
@@ -544,25 +1184,20 @@ MultipleFitResults doubleRatioMixFitLevyAlphaOneSeed(
                     double fitMin = 0.0, double fitMax = 10.0, double fitMinBG = 0.15,
                     double plotXMin = 0.0, double plotXMax = 10.0,
                     double plotYMin = 0.0, double plotYMax = 2.1,
-                    const char* fileName = nullptr)
+                    const char* fileName = nullptr,
+                    const char* fileMatchTag = nullptr)
 {
     const char* qmodename = (mode == qMode::QINV) ? "qinv" : "qlcms";
     const char* selectionVarName = getSelVarName(selectedControlVar);
-    TString searchPattern;
-
-    if (!fileName) {
-        searchPattern = TString::Format(
-            "./data/signal_mix/"
-            "%s_eta-abs%.2f_CENTHF_%d-%d_cent%dto%d*.root",
-            qmodename, etaMin, (int)bin_low, (int)bin_high, (int)bin_low, (int)bin_high
-        );
-    } else {
-        searchPattern = TString::Format(
-            "./data/signal_mix/"
-            "%s_eta-abs%.2f_CENTHF_%d-%d_cent%dto%d-%s.root",
-            qmodename, etaMin, (int)bin_low, (int)bin_high, (int)bin_low, (int)bin_high, fileName
-        );
-    }
+    TString searchPattern = resolveSignalMixSearchPattern(
+        qmodename,
+        selectionVarName,
+        etaMin,
+        bin_low,
+        bin_high,
+        fileName,
+        fileMatchTag
+    );
 
     const char* name_sigHist = "hSigSS";
     const char* name_mixHist = "hMixSS";
@@ -607,7 +1242,7 @@ MultipleFitResults doubleRatioMixFitLevyAlphaOneSeed(
         (mode == qMode::QLCMS)
             ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Sig/Mix"
             : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Sig/Mix",
-        mode, plotXMin, plotXMax, plotYMin, plotYMax
+        mode, plotXMin, plotXMax, plotYMin, plotYMax, true
     );
 
     FitInit bgInit{{1.0, 0.1, 2.0, 0.1, 2.0}};
@@ -649,7 +1284,7 @@ MultipleFitResults doubleRatioMixFitLevyAlphaOneSeed(
         (mode == qMode::QLCMS)
             ? "; q_{LCMS} [GeV]; C_{2}(q_{LCMS}) = Data/Fit"
             : "; q_{inv} [GeV]; C_{2}(q_{inv}) = Data/Fit",
-        mode, plotXMin, plotXMax, plotYMin, plotYMax
+        mode, plotXMin, plotXMax, plotYMin, plotYMax, true
     );
 
     MultipleFitResults multiResults;
