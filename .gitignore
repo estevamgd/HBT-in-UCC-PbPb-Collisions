@@ -1,9 +1,18 @@
 
 /imgs
+/tools
+/tests
+/external
+/build/COULOMB_README.md
+/data
+/deliverables
+/.agents
+/.codex_tmp
 HiForestAOD_UPC.root
 /build/imgs
 /build/logs
 /build/data
+/build/jobs
 /build/benchmarks
 /tests/tasks.txt
 /tests
@@ -12,3 +21,7 @@ HiForestAOD_UPC.root
 CODEX_WORKING_MEMORY.md
 LOGGING_AND_IO_CONTRACT.md
 MASTER_CODEBASE_DOCUMENTATION.md
+AGENTS.md
+Analysis code (updated).canvas
+Analysis code.canvas
+build/logs_allbins/

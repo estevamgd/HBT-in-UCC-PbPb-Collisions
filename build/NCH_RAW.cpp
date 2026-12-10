@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "../include/hf_bins.h"
 
 using ROOT::VecOps::RVec;
 
@@ -71,6 +72,21 @@ std::string sanitize_label(std::string s) {
         if (c == '-' || c == '%' || c == '.' || c == '/') c = '_';
     }
     return s;
+}
+
+std::vector<RangeDef> make_uniform_ranges(double first, double last, double width) {
+    if (!(first < last) || width <= 0.0) {
+        throw std::invalid_argument("intervalo uniforme invalido");
+    }
+
+    std::vector<RangeDef> ranges;
+    for (double low = first; low < last; low += width) {
+        const double high = std::min(low + width, last);
+        std::ostringstream label;
+        label << std::fixed << std::setprecision(0) << low << "-" << high;
+        ranges.push_back({label.str(), low, high});
+    }
+    return ranges;
 }
 
 // Mesmo input do makeSignal.
@@ -229,14 +245,14 @@ int main() {
         {"50-100%",100, 200}
     };
 
-    const std::vector<RangeDef> hfRanges = {
-        {"3200-3300", 3200, 3300},
-        {"3300-3400", 3300, 3400},
-        {"3400-3500", 3400, 3500},
-        {"3500-3600", 3500, 3600},
-        {"3600-3700", 3600, 3700},
-        {"3700-3800", 3700, 3800}
-    };
+    // Eight 50 GeV bins up to 3600, then one [3600,3800) bin.
+    std::vector<RangeDef> hfRanges;
+    for (size_t i = 0; i + 1 < kAnalysisHFEdges.size(); ++i) {
+        const double low = kAnalysisHFEdges[i];
+        const double high = kAnalysisHFEdges[i + 1];
+        auto range = make_uniform_ranges(low, high, high - low);
+        hfRanges.push_back(range.front());
+    }
 
     std::vector<ResultRow> hiBinRows;
     std::vector<ResultRow> hfRows;

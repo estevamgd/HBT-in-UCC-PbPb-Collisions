@@ -120,8 +120,8 @@ void whatRatio(const char* rationame) {
                 nullptr,
                 nullptr,
                 nullptr,
-                "corrected",
-                "uncorrected"
+                nullptr,
+                nullptr
             );
         }
     } else if (strcmp(rationame, "histComparisonOS") == 0) {

@@ -776,8 +776,8 @@ void drawCMSHeaders(
 
     const double yPos = 1.0 - gPad->GetTopMargin() + 0.01;
 
-    // Set initial sizes
-    double baseSize = 0.04; // Standard CMS text size
+    // Bumped base size up slightly for better readability
+    double baseSize = 0.05; 
     double leftSize = baseSize;
     double rightSize = baseSize * rightTextSizeFactor;
 
@@ -811,11 +811,15 @@ void drawCMSHeaders(
         // Calculate available space: 1.0 - leftMargin - rightMargin - 2% gap
         const double availableWidth = 1.0 - gPad->GetLeftMargin() - gPad->GetRightMargin() - 0.02;
 
-        // Loop to shrink both texts if they overlap
-        while ((leftWidthNDC + rightWidthNDC) > availableWidth && leftSize > 0.015) {
-            // Shrink by 5%
-            leftSize *= 0.95;
+        // Loop to shrink texts if they overlap
+        while ((leftWidthNDC + rightWidthNDC) > availableWidth && rightSize > 0.015) {
+            // Shrink the right text
             rightSize *= 0.95;
+            
+            // Protect the CMS left text from getting microscopic (cap shrink at 0.035)
+            if (leftSize > 0.035) {
+                leftSize *= 0.95;
+            }
 
             // Apply new sizes
             latexLeft.SetTextSize(leftSize);
@@ -838,7 +842,6 @@ void drawCMSHeaders(
     gPad->Modified();
     gPad->Update();
 }
-
 
 
 void no_statbox(TH1D *histograms[], int numHistograms) {

@@ -193,7 +193,7 @@ void saveFits(
     TH1D* histClone = (TH1D*)(hist->Clone("histClone"));
     gStyle->SetOptStat(0);     
     gStyle->SetPalette(kBlueRedYellow);
-    TCanvas* c = new TCanvas(canvasName, "Correlation Fits", 900, 980);
+    TCanvas* c = new TCanvas(canvasName, "Correlation Fits", 900, 900);
     c->SetLeftMargin(0.12);
     c->SetBottomMargin(0.12);
 
@@ -314,7 +314,7 @@ void saveFitsComp(
 
     gStyle->SetOptStat(0);     
     gStyle->SetPalette(kBlueRedYellow);
-    TCanvas* c = new TCanvas(canvasName, "Correlation Fits", 900, 980);
+    TCanvas* c = new TCanvas(canvasName, "Correlation Fits", 900, 900);
     c->SetLeftMargin(0.12);
     c->SetBottomMargin(0.12);
 

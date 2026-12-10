@@ -9,6 +9,11 @@
 #include <iomanip>
 #include <sstream>
 #include <utility>
+#include <filesystem>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <cstdlib>
 
 // ----- ROOT Headers (Must be included before my_func.h) -----
 #include "TFile.h"
@@ -27,12 +32,77 @@
 
 // ----- Custom Headers -----
 #include "../include/my_func.h"
+#include "../include/hf_bins.h"
 
 // ----- Struct for Input Configuration -----
 struct InputParams {
     std::string fileInput;
     std::string treeInput;
 };
+
+struct QlcmsTiming {
+    double totalSeconds = 0.0;
+    double signalSeconds = 0.0;
+    double mixSeconds = 0.0;
+    std::uint64_t signalEvents = 0;
+    std::uint64_t mixedEvents = 0;
+
+    QlcmsTiming& operator+=(const QlcmsTiming& other) {
+        totalSeconds += other.totalSeconds;
+        signalSeconds += other.signalSeconds;
+        mixSeconds += other.mixSeconds;
+        signalEvents += other.signalEvents;
+        mixedEvents += other.mixedEvents;
+        return *this;
+    }
+};
+
+int checkedEventCount(std::uint64_t value) {
+    const auto maximum =
+        static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+    return static_cast<int>(std::min(value, maximum));
+}
+
+void printUsage(const char* program) {
+    std::cout << "Usage: " << program << " [--threads N] [--charge ss|os]\n"
+              << "  --threads N  Pair-processing threads (default: automatic)\n"
+              << "  --charge     Pair charge selection (default: ss)\n"
+              << "  --help       Show this message\n";
+}
+
+unsigned int parseThreadCount(int argc, char** argv) {
+    unsigned int threadCount =
+        std::max(1u, std::thread::hardware_concurrency());
+
+    for (int index = 1; index < argc; ++index) {
+        const std::string option = argv[index];
+        if (option == "--threads") {
+            if (index + 1 >= argc) {
+                throw std::invalid_argument("Missing value for --threads");
+            }
+            const unsigned long parsed = std::stoul(argv[++index]);
+            if (parsed == 0 ||
+                parsed > static_cast<unsigned long>(
+                    std::numeric_limits<int>::max())) {
+                throw std::invalid_argument(
+                    "--threads must be a positive integer");
+            }
+            threadCount = static_cast<unsigned int>(parsed);
+        } else if (option == "--charge") {
+            if (index + 1 >= argc) throw std::invalid_argument("Missing value for --charge");
+            const std::string charge = argv[++index];
+            if (charge != "ss" && charge != "os")
+                throw std::invalid_argument("--charge must be ss or os");
+        } else if (option == "--help") {
+            printUsage(argv[0]);
+            std::exit(0);
+        } else {
+            throw std::invalid_argument("Unknown option: " + option);
+        }
+    }
+
+    return threadCount;
+}
 
 // ----- Struct for Analysis Parameters and Toggles -----
 struct AnalysisParams {
@@ -72,6 +142,7 @@ struct AnalysisParams {
     bool useExternalCorrectionWeights = true;
     std::string correctionWeightsFile = "data/efficiency_table/final_correction_factors_makeSignalValues.root";
     std::string outputTag = "";
+    std::string outputDataDir = "./data/signal_mix/";
     
     // Pair Filters (Split Tracks)
     bool useSplitCut = false;
@@ -82,6 +153,7 @@ struct AnalysisParams {
     float vertexDistance = 15.0; 
     int poolSizeInt = 10;
     float zBinWidth = 2.0;
+    unsigned int threadCount = 1;
 
     // Constructor to calculate PileUp parameters automatically
     AnalysisParams() {
@@ -121,6 +193,14 @@ private:
         auto p2_lcms = boost(p2);
         auto q = p1_lcms - p2_lcms;
         return std::sqrt(q.Px()*q.Px() + q.Py()*q.Py() + q.Pz()*q.Pz()); 
+    }
+
+    // Transverse pair velocity after the longitudinal boost to LCMS.
+    double GetBetaT(const ROOT::Math::LorentzVector<ROOT::Math::PtEtaPhiM4D<double>>& p1,
+                    const ROOT::Math::LorentzVector<ROOT::Math::PtEtaPhiM4D<double>>& p2) {
+        const auto P = p1 + p2;
+        return std::hypot(P.Px(), P.Py()) /
+               std::sqrt((P.E() - P.Pz()) * (P.E() + P.Pz()));
     }
 
     // --- Cut Functions ---
@@ -325,7 +405,7 @@ private:
     }
 
     // --- Qinv Processes ---
-    void processSignalQinv(int thread_count, const EventData& currentEv, TH1D* hSigSS) {
+    void processSignalQinvSS(int thread_count, const EventData& currentEv, TH1D* hSigSS) {
         size_t n_tracks = currentEv.tracks.size();
         if (n_tracks <= 1) return;
         if (thread_count == 0) thread_count = 1;
@@ -346,8 +426,8 @@ private:
         auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
             for (size_t p1 = start; p1 < end; p1++) {
                 for (size_t p2 = p1 + 1; p2 < n_tracks; p2++) {
-                    if (currentEv.charges[p1] * currentEv.charges[p2] > 0) { // SS Only
-                        
+                    if (currentEv.charges[p1] * currentEv.charges[p2] > 0) { // SS only
+
                         if (cfg.useSplitCut) {
                             if (!IsGoodPairSplit(currentEv.tracks[p1], currentEv.tracks[p2])) continue;
                         }
@@ -369,7 +449,51 @@ private:
         for (auto& lh : local_hists) hSigSS->Add(lh->h);
     }
 
-    void processMixQinv(int thread_count, const EventData& currentEv, const std::vector<EventData>& pool, TH1D* hMixSS) {
+    void processSignalQinvOS(int thread_count, const EventData& currentEv, TH1D* hSigOS) {
+        size_t n_tracks = currentEv.tracks.size();
+        if (n_tracks <= 1) return;
+        if (thread_count == 0) thread_count = 1;
+
+        struct LocalHistograms {
+            TH1D* h;
+            LocalHistograms(const TH1D* base) {
+                h = (TH1D*)base->Clone(TString::Format("%s_clone_%p", base->GetName(), this));
+                h->Reset();
+            }
+            ~LocalHistograms() { delete h; }
+        };
+
+        std::vector<std::thread> threads;
+        std::vector<std::unique_ptr<LocalHistograms>> local_hists;
+        for (int i = 0; i < thread_count; ++i) local_hists.push_back(std::make_unique<LocalHistograms>(hSigOS));
+
+        auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
+            for (size_t p1 = start; p1 < end; p1++) {
+                for (size_t p2 = p1 + 1; p2 < n_tracks; p2++) {
+                    if (currentEv.charges[p1] * currentEv.charges[p2] < 0) { // OS only
+
+                        if (cfg.useSplitCut) {
+                            if (!IsGoodPairSplit(currentEv.tracks[p1], currentEv.tracks[p2])) continue;
+                        }
+
+                        double q = GetQ(currentEv.tracks[p1], currentEv.tracks[p2]);
+                        lh->h->Fill(q, currentEv.weights[p1] * currentEv.weights[p2]);
+                    }
+                }
+            }
+        };
+
+        size_t chunk = n_tracks / thread_count;
+        for (int t = 0; t < thread_count; t++) {
+            size_t start = t * chunk;
+            size_t end = (t == thread_count - 1) ? n_tracks : (t + 1) * chunk;
+            threads.emplace_back(thread_task, start, end, local_hists[t].get());
+        }
+        for (auto& t : threads) t.join();
+        for (auto& lh : local_hists) hSigOS->Add(lh->h);
+    }
+
+    void processMixQinvSS(int thread_count, const EventData& currentEv, const std::vector<EventData>& pool, TH1D* hMixSS) {
         if (currentEv.tracks.empty() || pool.empty()) return;
         if (thread_count == 0) thread_count = 1;
 
@@ -390,8 +514,8 @@ private:
             for (size_t p1 = start; p1 < end; ++p1) {
                 for (const auto& pastEv : pool) {
                     for (size_t p2 = 0; p2 < pastEv.tracks.size(); ++p2) {
-                        if (currentEv.charges[p1] * pastEv.charges[p2] > 0) { // SS Only
-                            
+                        if (currentEv.charges[p1] * pastEv.charges[p2] > 0) { // SS only
+
                             if (cfg.useSplitCut) {
                                 if (!IsGoodPairSplit(currentEv.tracks[p1], pastEv.tracks[p2])) continue;
                             }
@@ -414,142 +538,7 @@ private:
         for (auto& lh : local_hists) hMixSS->Add(lh->h);
     }
 
-    // --- QLCMS Processes ---
-    void processSignalQLCMS(int thread_count, const EventData& currentEv, TH1D* hSigSS) {
-        size_t n_tracks = currentEv.tracks.size();
-        if (n_tracks <= 1) return;
-        if (thread_count == 0) thread_count = 1;
-
-        struct LocalHistograms {
-            TH1D* h;
-            LocalHistograms(const TH1D* base) {
-                h = (TH1D*)base->Clone(TString::Format("%s_clone_%p", base->GetName(), this));
-                h->Reset();
-            }
-            ~LocalHistograms() { delete h; }
-        };
-
-        std::vector<std::thread> threads;
-        std::vector<std::unique_ptr<LocalHistograms>> local_hists;
-        for (int i = 0; i < thread_count; ++i) local_hists.push_back(std::make_unique<LocalHistograms>(hSigSS));
-
-        auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
-            for (size_t p1 = start; p1 < end; p1++) {
-                for (size_t p2 = p1 + 1; p2 < n_tracks; p2++) {
-                    if (currentEv.charges[p1] * currentEv.charges[p2] > 0) { // SS Only
-                        
-                        if (cfg.useSplitCut) {
-                            if (!IsGoodPairSplit(currentEv.tracks[p1], currentEv.tracks[p2])) continue;
-                        }
-
-                        double q = GetQLCMS(currentEv.tracks[p1], currentEv.tracks[p2]);
-                        lh->h->Fill(q, currentEv.weights[p1] * currentEv.weights[p2]);
-                    }
-                }
-            }
-        };
-
-        size_t chunk = n_tracks / thread_count;
-        for (int t = 0; t < thread_count; t++) {
-            size_t start = t * chunk;
-            size_t end = (t == thread_count - 1) ? n_tracks : (t + 1) * chunk;
-            threads.emplace_back(thread_task, start, end, local_hists[t].get());
-        }
-        for (auto& t : threads) t.join();
-        for (auto& lh : local_hists) hSigSS->Add(lh->h);
-    }
-
-    void processMixQLCMS(int thread_count, const EventData& currentEv, const std::vector<EventData>& pool, TH1D* hMixSS) {
-        if (currentEv.tracks.empty() || pool.empty()) return;
-        if (thread_count == 0) thread_count = 1;
-
-        struct LocalHistograms {
-            TH1D* h;
-            LocalHistograms(const TH1D* base) {
-                h = (TH1D*)base->Clone(TString::Format("%s_clone_%p", base->GetName(), this));
-                h->Reset();
-            }
-            ~LocalHistograms() { delete h; }
-        };
-
-        std::vector<std::thread> threads;
-        std::vector<std::unique_ptr<LocalHistograms>> local_hists;
-        for (int i = 0; i < thread_count; ++i) local_hists.push_back(std::make_unique<LocalHistograms>(hMixSS));
-
-        auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
-            for (size_t p1 = start; p1 < end; ++p1) {
-                for (const auto& pastEv : pool) {
-                    for (size_t p2 = 0; p2 < pastEv.tracks.size(); ++p2) {
-                        if (currentEv.charges[p1] * pastEv.charges[p2] > 0) { // SS Only
-                            
-                            if (cfg.useSplitCut) {
-                                if (!IsGoodPairSplit(currentEv.tracks[p1], pastEv.tracks[p2])) continue;
-                            }
-
-                            double q = GetQLCMS(currentEv.tracks[p1], pastEv.tracks[p2]);
-                            lh->h->Fill(q, currentEv.weights[p1] * pastEv.weights[p2]);
-                        }
-                    }
-                }
-            }
-        };
-
-        size_t chunk = currentEv.tracks.size() / thread_count;
-        for (int t = 0; t < thread_count; t++) {
-            size_t start = t * chunk;
-            size_t end = (t == thread_count - 1) ? currentEv.tracks.size() : (t + 1) * chunk;
-            threads.emplace_back(thread_task, start, end, local_hists[t].get());
-        }
-        for (auto& t : threads) t.join();
-        for (auto& lh : local_hists) hMixSS->Add(lh->h);
-    }
-
-    // --- QLCMS OS Processes ---
-    void processSignalQLCMSOS(int thread_count, const EventData& currentEv, TH1D* hSigOS) {
-        size_t n_tracks = currentEv.tracks.size();
-        if (n_tracks <= 1) return;
-        if (thread_count == 0) thread_count = 1;
-
-        struct LocalHistograms {
-            TH1D* h;
-            LocalHistograms(const TH1D* base) {
-                h = (TH1D*)base->Clone(TString::Format("%s_clone_%p", base->GetName(), this));
-                h->Reset();
-            }
-            ~LocalHistograms() { delete h; }
-        };
-
-        std::vector<std::thread> threads;
-        std::vector<std::unique_ptr<LocalHistograms>> local_hists;
-        for (int i = 0; i < thread_count; ++i) local_hists.push_back(std::make_unique<LocalHistograms>(hSigOS));
-
-        auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
-            for (size_t p1 = start; p1 < end; p1++) {
-                for (size_t p2 = p1 + 1; p2 < n_tracks; p2++) {
-                    if (currentEv.charges[p1] * currentEv.charges[p2] < 0) { // OS Only
-                        
-                        if (cfg.useSplitCut) {
-                            if (!IsGoodPairSplit(currentEv.tracks[p1], currentEv.tracks[p2])) continue;
-                        }
-
-                        double q = GetQLCMS(currentEv.tracks[p1], currentEv.tracks[p2]);
-                        lh->h->Fill(q, currentEv.weights[p1] * currentEv.weights[p2]);
-                    }
-                }
-            }
-        };
-
-        size_t chunk = n_tracks / thread_count;
-        for (int t = 0; t < thread_count; t++) {
-            size_t start = t * chunk;
-            size_t end = (t == thread_count - 1) ? n_tracks : (t + 1) * chunk;
-            threads.emplace_back(thread_task, start, end, local_hists[t].get());
-        }
-        for (auto& t : threads) t.join();
-        for (auto& lh : local_hists) hSigOS->Add(lh->h);
-    }
-
-    void processMixQLCMSOS(int thread_count, const EventData& currentEv, const std::vector<EventData>& pool, TH1D* hMixOS) {
+    void processMixQinvOS(int thread_count, const EventData& currentEv, const std::vector<EventData>& pool, TH1D* hMixOS) {
         if (currentEv.tracks.empty() || pool.empty()) return;
         if (thread_count == 0) thread_count = 1;
 
@@ -570,13 +559,13 @@ private:
             for (size_t p1 = start; p1 < end; ++p1) {
                 for (const auto& pastEv : pool) {
                     for (size_t p2 = 0; p2 < pastEv.tracks.size(); ++p2) {
-                        if (currentEv.charges[p1] * pastEv.charges[p2] < 0) { // OS Only
-                            
+                        if (currentEv.charges[p1] * pastEv.charges[p2] < 0) { // OS only
+
                             if (cfg.useSplitCut) {
                                 if (!IsGoodPairSplit(currentEv.tracks[p1], pastEv.tracks[p2])) continue;
                             }
 
-                            double q = GetQLCMS(currentEv.tracks[p1], pastEv.tracks[p2]);
+                            double q = GetQ(currentEv.tracks[p1], pastEv.tracks[p2]);
                             lh->h->Fill(q, currentEv.weights[p1] * pastEv.weights[p2]);
                         }
                     }
@@ -594,7 +583,217 @@ private:
         for (auto& lh : local_hists) hMixOS->Add(lh->h);
     }
 
-    
+    // --- QLCMS Processes ---
+    void processSignalQlcmsSS(int thread_count, const EventData& currentEv, TH1D* hSigSS, TH1D* hSigBetaT) {
+        size_t n_tracks = currentEv.tracks.size();
+        if (n_tracks <= 1) return;
+        if (thread_count == 0) thread_count = 1;
+
+        struct LocalHistograms {
+            TH1D* h;
+            TH1D* beta;
+            LocalHistograms(const TH1D* base, const TH1D* betaBase) {
+                h = (TH1D*)base->Clone(TString::Format("%s_clone_%p", base->GetName(), this));
+                h->Reset();
+                beta = (TH1D*)betaBase->Clone(TString::Format("%s_clone_%p", betaBase->GetName(), this));
+                beta->Reset();
+            }
+            ~LocalHistograms() { delete h; delete beta; }
+        };
+
+        std::vector<std::thread> threads;
+        std::vector<std::unique_ptr<LocalHistograms>> local_hists;
+        for (int i = 0; i < thread_count; ++i) local_hists.push_back(std::make_unique<LocalHistograms>(hSigSS, hSigBetaT));
+
+        auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
+            for (size_t p1 = start; p1 < end; p1++) {
+                for (size_t p2 = p1 + 1; p2 < n_tracks; p2++) {
+                    if (currentEv.charges[p1] * currentEv.charges[p2] > 0) { // SS only
+
+                        if (cfg.useSplitCut) {
+                            if (!IsGoodPairSplit(currentEv.tracks[p1], currentEv.tracks[p2])) continue;
+                        }
+
+                        double q = GetQLCMS(currentEv.tracks[p1], currentEv.tracks[p2]);
+                        lh->h->Fill(q, currentEv.weights[p1] * currentEv.weights[p2]);
+                        lh->beta->Fill(GetBetaT(currentEv.tracks[p1], currentEv.tracks[p2]),
+                                       currentEv.weights[p1] * currentEv.weights[p2]);
+                    }
+                }
+            }
+        };
+
+        size_t chunk = n_tracks / thread_count;
+        for (int t = 0; t < thread_count; t++) {
+            size_t start = t * chunk;
+            size_t end = (t == thread_count - 1) ? n_tracks : (t + 1) * chunk;
+            threads.emplace_back(thread_task, start, end, local_hists[t].get());
+        }
+        for (auto& t : threads) t.join();
+        for (auto& lh : local_hists) {
+            hSigSS->Add(lh->h);
+            hSigBetaT->Add(lh->beta);
+        }
+    }
+
+    void processSignalQlcmsOS(int thread_count, const EventData& currentEv, TH1D* hSigOS, TH1D* hSigBetaT) {
+        size_t n_tracks = currentEv.tracks.size();
+        if (n_tracks <= 1) return;
+        if (thread_count == 0) thread_count = 1;
+
+        struct LocalHistograms {
+            TH1D* h;
+            TH1D* beta;
+            LocalHistograms(const TH1D* base, const TH1D* betaBase) {
+                h = (TH1D*)base->Clone(TString::Format("%s_clone_%p", base->GetName(), this));
+                h->Reset();
+                beta = (TH1D*)betaBase->Clone(TString::Format("%s_clone_%p", betaBase->GetName(), this));
+                beta->Reset();
+            }
+            ~LocalHistograms() { delete h; delete beta; }
+        };
+
+        std::vector<std::thread> threads;
+        std::vector<std::unique_ptr<LocalHistograms>> local_hists;
+        for (int i = 0; i < thread_count; ++i) local_hists.push_back(std::make_unique<LocalHistograms>(hSigOS, hSigBetaT));
+
+        auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
+            for (size_t p1 = start; p1 < end; p1++) {
+                for (size_t p2 = p1 + 1; p2 < n_tracks; p2++) {
+                    if (currentEv.charges[p1] * currentEv.charges[p2] < 0) { // OS only
+
+                        if (cfg.useSplitCut) {
+                            if (!IsGoodPairSplit(currentEv.tracks[p1], currentEv.tracks[p2])) continue;
+                        }
+
+                        double q = GetQLCMS(currentEv.tracks[p1], currentEv.tracks[p2]);
+                        lh->h->Fill(q, currentEv.weights[p1] * currentEv.weights[p2]);
+                        lh->beta->Fill(GetBetaT(currentEv.tracks[p1], currentEv.tracks[p2]),
+                                       currentEv.weights[p1] * currentEv.weights[p2]);
+                    }
+                }
+            }
+        };
+
+        size_t chunk = n_tracks / thread_count;
+        for (int t = 0; t < thread_count; t++) {
+            size_t start = t * chunk;
+            size_t end = (t == thread_count - 1) ? n_tracks : (t + 1) * chunk;
+            threads.emplace_back(thread_task, start, end, local_hists[t].get());
+        }
+        for (auto& t : threads) t.join();
+        for (auto& lh : local_hists) {
+            hSigOS->Add(lh->h);
+            hSigBetaT->Add(lh->beta);
+        }
+    }
+
+    void processMixQlcmsSS(int thread_count, const EventData& currentEv, const std::vector<EventData>& pool, TH1D* hMixSS, TH1D* hMixBetaT) {
+        if (currentEv.tracks.empty() || pool.empty()) return;
+        if (thread_count == 0) thread_count = 1;
+
+        struct LocalHistograms {
+            TH1D* h;
+            TH1D* beta;
+            LocalHistograms(const TH1D* base, const TH1D* betaBase) {
+                h = (TH1D*)base->Clone(TString::Format("%s_clone_%p", base->GetName(), this));
+                h->Reset();
+                beta = (TH1D*)betaBase->Clone(TString::Format("%s_clone_%p", betaBase->GetName(), this));
+                beta->Reset();
+            }
+            ~LocalHistograms() { delete h; delete beta; }
+        };
+
+        std::vector<std::thread> threads;
+        std::vector<std::unique_ptr<LocalHistograms>> local_hists;
+        for (int i = 0; i < thread_count; ++i) local_hists.push_back(std::make_unique<LocalHistograms>(hMixSS, hMixBetaT));
+
+        auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
+            for (size_t p1 = start; p1 < end; ++p1) {
+                for (const auto& pastEv : pool) {
+                    for (size_t p2 = 0; p2 < pastEv.tracks.size(); ++p2) {
+                        if (currentEv.charges[p1] * pastEv.charges[p2] > 0) { // SS only
+
+                            if (cfg.useSplitCut) {
+                                if (!IsGoodPairSplit(currentEv.tracks[p1], pastEv.tracks[p2])) continue;
+                            }
+
+                            double q = GetQLCMS(currentEv.tracks[p1], pastEv.tracks[p2]);
+                            lh->h->Fill(q, currentEv.weights[p1] * pastEv.weights[p2]);
+                            lh->beta->Fill(GetBetaT(currentEv.tracks[p1], pastEv.tracks[p2]),
+                                           currentEv.weights[p1] * pastEv.weights[p2]);
+                        }
+                    }
+                }
+            }
+        };
+
+        size_t chunk = currentEv.tracks.size() / thread_count;
+        for (int t = 0; t < thread_count; t++) {
+            size_t start = t * chunk;
+            size_t end = (t == thread_count - 1) ? currentEv.tracks.size() : (t + 1) * chunk;
+            threads.emplace_back(thread_task, start, end, local_hists[t].get());
+        }
+        for (auto& t : threads) t.join();
+        for (auto& lh : local_hists) {
+            hMixSS->Add(lh->h);
+            hMixBetaT->Add(lh->beta);
+        }
+    }
+
+    void processMixQlcmsOS(int thread_count, const EventData& currentEv, const std::vector<EventData>& pool, TH1D* hMixOS, TH1D* hMixBetaT) {
+        if (currentEv.tracks.empty() || pool.empty()) return;
+        if (thread_count == 0) thread_count = 1;
+
+        struct LocalHistograms {
+            TH1D* h;
+            TH1D* beta;
+            LocalHistograms(const TH1D* base, const TH1D* betaBase) {
+                h = (TH1D*)base->Clone(TString::Format("%s_clone_%p", base->GetName(), this));
+                h->Reset();
+                beta = (TH1D*)betaBase->Clone(TString::Format("%s_clone_%p", betaBase->GetName(), this));
+                beta->Reset();
+            }
+            ~LocalHistograms() { delete h; delete beta; }
+        };
+
+        std::vector<std::thread> threads;
+        std::vector<std::unique_ptr<LocalHistograms>> local_hists;
+        for (int i = 0; i < thread_count; ++i) local_hists.push_back(std::make_unique<LocalHistograms>(hMixOS, hMixBetaT));
+
+        auto thread_task = [&](size_t start, size_t end, LocalHistograms* lh) {
+            for (size_t p1 = start; p1 < end; ++p1) {
+                for (const auto& pastEv : pool) {
+                    for (size_t p2 = 0; p2 < pastEv.tracks.size(); ++p2) {
+                        if (currentEv.charges[p1] * pastEv.charges[p2] < 0) { // OS only
+
+                            if (cfg.useSplitCut) {
+                                if (!IsGoodPairSplit(currentEv.tracks[p1], pastEv.tracks[p2])) continue;
+                            }
+
+                            double q = GetQLCMS(currentEv.tracks[p1], pastEv.tracks[p2]);
+                            lh->h->Fill(q, currentEv.weights[p1] * pastEv.weights[p2]);
+                            lh->beta->Fill(GetBetaT(currentEv.tracks[p1], pastEv.tracks[p2]),
+                                           currentEv.weights[p1] * pastEv.weights[p2]);
+                        }
+                    }
+                }
+            }
+        };
+
+        size_t chunk = currentEv.tracks.size() / thread_count;
+        for (int t = 0; t < thread_count; t++) {
+            size_t start = t * chunk;
+            size_t end = (t == thread_count - 1) ? currentEv.tracks.size() : (t + 1) * chunk;
+            threads.emplace_back(thread_task, start, end, local_hists[t].get());
+        }
+        for (auto& t : threads) t.join();
+        for (auto& lh : local_hists) {
+            hMixOS->Add(lh->h);
+            hMixBetaT->Add(lh->beta);
+        }
+    }
+
     // --- QtQzQ0Q Processes (2D) ---
     void processSignalQtQzQ0Q(int thread_count, const EventData& currentEv, TH2D* hQtQzSS, TH2D* hQ0QSS) {
         size_t n_tracks = currentEv.tracks.size();
@@ -783,7 +982,8 @@ public:
         hSigSS->Sumw2(); hMixSS->Sumw2();
 
         Long64_t nentries = t->GetEntries();
-        int processedEventsSig = 0, processedEventsMix = 0, thread_count = std::thread::hardware_concurrency();
+        int processedEventsSig = 0, processedEventsMix = 0;
+        const int thread_count = static_cast<int>(cfg.threadCount);
 
         // ----- MAIN EVENT LOOP -----
         auto start_full = std::chrono::high_resolution_clock::now();
@@ -866,7 +1066,7 @@ public:
         save_benchmark_chrono({duration_full, duration_signal, duration_mix}, {"Total", "Signal", "Mix"}, "benchmarks", prefix, processedEventsSig, processedEventsMix);
         
         TH2D* hists[] = {hSigSS, hMixSS, hRatio};
-        save_histograms2d(hists, 3, "./data/signal_mix/", prefix, displayMoreeq, displayLess);
+        save_histograms2d(hists, 3, cfg.outputDataDir.c_str(), prefix, displayMoreeq, displayLess);
         
         save_canvas_images(new TCanvas*[1]{cCorr}, 1, "./imgs/test/signal_mix/", prefix, "png");
         save_canvas_images(new TCanvas*[1]{cCorr}, 1, "./imgs/test/signal_mix/", prefix, "pdf");
@@ -881,22 +1081,22 @@ public:
     }
 
     // ----- Q-Invariant Analysis (1D) -----
-    void buildQinv() 
+    void buildQinvSS()
     {
         // ----- INITIALIZATION & DATA LOADING -----
         TFile *fr = nullptr; TTree *t = nullptr;
         getFileTree(inputs.fileInput.c_str(), inputs.treeInput.c_str(), fr, t);
 
-        Int_t maxSize = 50000, Ntrk, hiBin, trkCharge[maxSize]; 
+        Int_t maxSize = 50000, Ntrk, hiBin, trkCharge[maxSize];
         Float_t pvZ, trkPt[maxSize], trkEta[maxSize], trkPhi[maxSize],
                 trkNpixLayers[maxSize], trkNvalidHits[maxSize], pionMass = 0.13957039;
-        Float_t HFsumET, zdcSum; 
+        Float_t HFsumET, zdcSum;
 
         t->SetBranchAddress("HFsumET", &HFsumET);
         t->SetBranchAddress("zdcSum", &zdcSum);
         t->SetBranchAddress("Ntrk", &Ntrk);
         t->SetBranchAddress("hiBin", &hiBin);
-        t->SetBranchAddress("pvZ", &pvZ); 
+        t->SetBranchAddress("pvZ", &pvZ);
         t->SetBranchAddress("trkNpixLayers", trkNpixLayers);
         t->SetBranchAddress("trkCharge", trkCharge);
         t->SetBranchAddress("trkPt", trkPt);
@@ -926,13 +1126,14 @@ public:
         // ----- HISTOGRAMS & TIMING SETUP -----
         double duration_full = 0.0, duration_mix = 0.0, duration_signal = 0.0;
         double nnscale = 10000, x0 = 0., xt = 10.;
-        
+
         TH1D* hSigSS = new TH1D("hSigSS", ";q_{inv} [GeV];#Pairs", nnscale, x0, xt);
         TH1D* hMixSS = new TH1D("hMixSS", ";q_{inv} [GeV];#Pairs", nnscale, x0, xt);
         hSigSS->Sumw2(); hMixSS->Sumw2();
 
         Long64_t nentries = t->GetEntries();
-        int processedEventsSig = 0, processedEventsMix = 0, thread_count = std::thread::hardware_concurrency();
+        int processedEventsSig = 0, processedEventsMix = 0;
+        const int thread_count = static_cast<int>(cfg.threadCount);
 
         // ----- MAIN EVENT LOOP -----
         auto start_full = std::chrono::high_resolution_clock::now();
@@ -950,7 +1151,7 @@ public:
             // ----- Event-level filters -----
             if (!(*selectionVar >= cfg.selVarMoreeq && *selectionVar < cfg.selVarLess)) continue;
             if (std::abs(pvZ) >= cfg.vertexDistance) continue;
-            
+
             // --- Pile-Up Cut ---
             if (!IsGoodEventPileUp(zdcSum, HFsumET)) continue;
 
@@ -974,7 +1175,7 @@ public:
             // ----- Mixing processing -----
             auto start_mix_lap = std::chrono::high_resolution_clock::now();
             if (!pool[zBin].empty()) {
-                processMixQinv(thread_count, currentEv, pool[zBin], hMixSS);
+                processMixQinvSS(thread_count, currentEv, pool[zBin], hMixSS);
                 processedEventsMix++;
             }
             auto end_mix_lap = std::chrono::high_resolution_clock::now();
@@ -982,7 +1183,7 @@ public:
 
             // ----- Signal processing -----
             auto start_signal_lap = std::chrono::high_resolution_clock::now();
-            processSignalQinv(thread_count, currentEv, hSigSS);
+            processSignalQinvSS(thread_count, currentEv, hSigSS);
             auto end_signal_lap = std::chrono::high_resolution_clock::now();
             duration_signal += std::chrono::duration_cast<std::chrono::duration<double>>(end_signal_lap - start_signal_lap).count();
 
@@ -998,28 +1199,151 @@ public:
         sprintf(prefix, "qinv_eta-abs%g_%s_%g-%g%s", cfg.etaCut, selectionVarName, displayMoreeq, displayLess, OutputTagSuffix().c_str());
         TH1D *hists[] = {hSigSS, hMixSS};
         save_benchmark_chrono({duration_full, duration_signal, duration_mix}, {"Total", "Signal", "Mix"}, "benchmarks", prefix, processedEventsSig, processedEventsMix);
-        save_histograms(hists, 2, "./data/signal_mix/", prefix, displayMoreeq, displayLess);
+        save_histograms(hists, 2, cfg.outputDataDir.c_str(), prefix, displayMoreeq, displayLess);
         AnalysisLog::instance().save("./logs", "sig_qinv");
         close_program(nullptr, 0, hists, 2, nullptr, 0, fr);
     }
 
-    // ----- Q-LCMS Analysis (1D) -----
-    void buildQlcms() 
+    void buildQinvOS()
     {
         // ----- INITIALIZATION & DATA LOADING -----
         TFile *fr = nullptr; TTree *t = nullptr;
         getFileTree(inputs.fileInput.c_str(), inputs.treeInput.c_str(), fr, t);
 
-        Int_t maxSize = 50000, Ntrk, hiBin, trkCharge[maxSize]; 
+        Int_t maxSize = 50000, Ntrk, hiBin, trkCharge[maxSize];
         Float_t pvZ, trkPt[maxSize], trkEta[maxSize], trkPhi[maxSize],
                 trkNpixLayers[maxSize], trkNvalidHits[maxSize], pionMass = 0.13957039;
-        Float_t HFsumET, zdcSum; 
+        Float_t HFsumET, zdcSum;
 
         t->SetBranchAddress("HFsumET", &HFsumET);
         t->SetBranchAddress("zdcSum", &zdcSum);
         t->SetBranchAddress("Ntrk", &Ntrk);
         t->SetBranchAddress("hiBin", &hiBin);
-        t->SetBranchAddress("pvZ", &pvZ); 
+        t->SetBranchAddress("pvZ", &pvZ);
+        t->SetBranchAddress("trkNpixLayers", trkNpixLayers);
+        t->SetBranchAddress("trkCharge", trkCharge);
+        t->SetBranchAddress("trkPt", trkPt);
+        t->SetBranchAddress("trkEta", trkEta);
+        t->SetBranchAddress("trkPhi", trkPhi);
+        t->SetBranchAddress("trkNvalidHits", trkNvalidHits);
+
+        // ----- SELECTION VARIABLE SETUP -----
+        double hiBinProxy, NtrkProxy, HFsumETProxy;
+        double* selectionVar;
+        double displayMoreeq = cfg.selVarMoreeq, displayLess = cfg.selVarLess;
+        const char* selectionVarName;
+
+        if (cfg.selectionVarType == ControlVar::CENT) {
+            selectionVar = &hiBinProxy; cfg.selVarMoreeq *= 2; cfg.selVarLess *= 2; selectionVarName = "CENT";
+        } else if (cfg.selectionVarType == ControlVar::MULT) {
+            selectionVar = &NtrkProxy; selectionVarName = "MULT";
+        } else {
+            selectionVar = &HFsumETProxy; selectionVarName = "CENTHF";
+        }
+
+        // ----- BINS & POOL SETUP -----
+        int nZBins = static_cast<int>(std::ceil((cfg.vertexDistance * 2.0) / cfg.zBinWidth));
+        std::vector<std::vector<EventData>> pool(nZBins);
+        size_t poolSize = static_cast<size_t>(cfg.poolSizeInt);
+
+        // ----- HISTOGRAMS & TIMING SETUP -----
+        double duration_full = 0.0, duration_mix = 0.0, duration_signal = 0.0;
+        double nnscale = 10000, x0 = 0., xt = 10.;
+
+        TH1D* hSigOS = new TH1D("hSigOS", ";q_{inv} [GeV];#Pairs", nnscale, x0, xt);
+        TH1D* hMixOS = new TH1D("hMixOS", ";q_{inv} [GeV];#Pairs", nnscale, x0, xt);
+        hSigOS->Sumw2(); hMixOS->Sumw2();
+
+        Long64_t nentries = t->GetEntries();
+        int processedEventsSig = 0, processedEventsMix = 0;
+        const int thread_count = static_cast<int>(cfg.threadCount);
+
+        // ----- MAIN EVENT LOOP -----
+        auto start_full = std::chrono::high_resolution_clock::now();
+        for (Long64_t i = 0; i < nentries; i++) {
+            t->GetEntry(i);
+            if (i % 500 == 0) printProgressBar(i + 1, nentries);
+
+            hiBinProxy = (double)hiBin; NtrkProxy = (double)Ntrk; HFsumETProxy = (double)HFsumET;
+
+            // ----- Processing Limit Check -----
+            bool sigLimitReached = cfg.useTestLimitSig && (processedEventsSig >= cfg.testLimitSig);
+            bool mixLimitReached = cfg.useTestLimitMix && (processedEventsMix >= cfg.testLimitMix);
+            if (sigLimitReached || mixLimitReached) break;
+
+            // ----- Event-level filters -----
+            if (!(*selectionVar >= cfg.selVarMoreeq && *selectionVar < cfg.selVarLess)) continue;
+            if (std::abs(pvZ) >= cfg.vertexDistance) continue;
+
+            // --- Pile-Up Cut ---
+            if (!IsGoodEventPileUp(zdcSum, HFsumET)) continue;
+
+            // ----- Z-Bin calculation -----
+            int zBin = (int)((pvZ + cfg.vertexDistance) / cfg.zBinWidth);
+            if (zBin < 0) zBin = 0; if (zBin >= nZBins) zBin = nZBins - 1;
+
+            EventData currentEv;
+            for (int j = 0; j < Ntrk; j++) {
+                float weight = GetCorrectionWeight(trkPt[j], trkEta[j]);
+                if (!PassesTrackCuts(trkPt[j], trkEta[j], trkNpixLayers[j], trkNvalidHits[j], weight)) continue;
+
+                currentEv.tracks.push_back(ROOT::Math::LorentzVector<ROOT::Math::PtEtaPhiM4D<double>>(trkPt[j], trkEta[j], trkPhi[j], pionMass));
+                currentEv.weights.push_back(weight);
+                currentEv.charges.push_back(trkCharge[j]);
+            }
+
+            if (currentEv.tracks.size() < 2) continue;
+            processedEventsSig++;
+
+            // ----- Mixing processing -----
+            auto start_mix_lap = std::chrono::high_resolution_clock::now();
+            if (!pool[zBin].empty()) {
+                processMixQinvOS(thread_count, currentEv, pool[zBin], hMixOS);
+                processedEventsMix++;
+            }
+            auto end_mix_lap = std::chrono::high_resolution_clock::now();
+            duration_mix += std::chrono::duration_cast<std::chrono::duration<double>>(end_mix_lap - start_mix_lap).count();
+
+            // ----- Signal processing -----
+            auto start_signal_lap = std::chrono::high_resolution_clock::now();
+            processSignalQinvOS(thread_count, currentEv, hSigOS);
+            auto end_signal_lap = std::chrono::high_resolution_clock::now();
+            duration_signal += std::chrono::duration_cast<std::chrono::duration<double>>(end_signal_lap - start_signal_lap).count();
+
+            // ----- Pool Update -----
+            pool[zBin].push_back(currentEv);
+            if (pool[zBin].size() > poolSize) pool[zBin].erase(pool[zBin].begin());
+        }
+        auto end_full = std::chrono::high_resolution_clock::now();
+        duration_full = std::chrono::duration_cast<std::chrono::duration<double>>(end_full - start_full).count();
+
+        // ----- SAVING -----
+        char prefix[256];
+        sprintf(prefix, "qinv_OS_eta-abs%g_%s_%g-%g%s", cfg.etaCut, selectionVarName, displayMoreeq, displayLess, OutputTagSuffix().c_str());
+        TH1D *hists[] = {hSigOS, hMixOS};
+        save_benchmark_chrono({duration_full, duration_signal, duration_mix}, {"Total", "Signal", "Mix"}, "benchmarks", prefix, processedEventsSig, processedEventsMix);
+        save_histograms(hists, 2, cfg.outputDataDir.c_str(), prefix, displayMoreeq, displayLess);
+        AnalysisLog::instance().save("./logs", "sig_OS_qinv");
+        close_program(nullptr, 0, hists, 2, nullptr, 0, fr);
+    }
+
+    // ----- Q-LCMS Analysis (1D) -----
+    QlcmsTiming buildQlcmsSS()
+    {
+        // ----- INITIALIZATION & DATA LOADING -----
+        TFile *fr = nullptr; TTree *t = nullptr;
+        getFileTree(inputs.fileInput.c_str(), inputs.treeInput.c_str(), fr, t);
+
+        Int_t maxSize = 50000, Ntrk, hiBin, trkCharge[maxSize];
+        Float_t pvZ, trkPt[maxSize], trkEta[maxSize], trkPhi[maxSize],
+                trkNpixLayers[maxSize], trkNvalidHits[maxSize], pionMass = 0.13957039;
+        Float_t HFsumET, zdcSum;
+
+        t->SetBranchAddress("HFsumET", &HFsumET);
+        t->SetBranchAddress("zdcSum", &zdcSum);
+        t->SetBranchAddress("Ntrk", &Ntrk);
+        t->SetBranchAddress("hiBin", &hiBin);
+        t->SetBranchAddress("pvZ", &pvZ);
         t->SetBranchAddress("trkNpixLayers", trkNpixLayers);
         t->SetBranchAddress("trkCharge", trkCharge);
         t->SetBranchAddress("trkPt", trkPt);
@@ -1053,9 +1377,15 @@ public:
         TH1D* hSigSS = new TH1D("hSigSS", ";q_{LCMS} [GeV];#Pairs", nnscale, x0, xt);
         TH1D* hMixSS = new TH1D("hMixSS", ";q_{LCMS} [GeV];#Pairs", nnscale, x0, xt);
         hSigSS->Sumw2(); hMixSS->Sumw2();
+        TH1D* hSigBetaT = new TH1D("hSigBetaTSS",
+                                   ";#beta_{T};#Pairs (weighted)", 1000, 0., 1.);
+        TH1D* hMixBetaT = new TH1D("hMixBetaTSS",
+                                   ";#beta_{T};#Pairs (weighted)", 1000, 0., 1.);
+        hSigBetaT->Sumw2(); hMixBetaT->Sumw2();
 
         Long64_t nentries = t->GetEntries();
-        int processedEventsSig = 0, processedEventsMix = 0, thread_count = std::thread::hardware_concurrency();
+        int processedEventsSig = 0, processedEventsMix = 0;
+        const int thread_count = static_cast<int>(cfg.threadCount);
 
         // ----- MAIN EVENT LOOP -----
         auto start_full = std::chrono::high_resolution_clock::now();
@@ -1073,7 +1403,7 @@ public:
             // ----- Event-level filters -----
             if (!(*selectionVar >= cfg.selVarMoreeq && *selectionVar < cfg.selVarLess)) continue;
             if (std::abs(pvZ) >= cfg.vertexDistance) continue;
-            
+
             // --- Pile-Up Cut ---
             if (!IsGoodEventPileUp(zdcSum, HFsumET)) continue;
 
@@ -1097,7 +1427,7 @@ public:
             // ----- Mixing processing -----
             auto start_mix_lap = std::chrono::high_resolution_clock::now();
             if (!pool[zBin].empty()) {
-                processMixQLCMS(thread_count, currentEv, pool[zBin], hMixSS);
+                processMixQlcmsSS(thread_count, currentEv, pool[zBin], hMixSS, hMixBetaT);
                 processedEventsMix++;
             }
             auto end_mix_lap = std::chrono::high_resolution_clock::now();
@@ -1105,7 +1435,7 @@ public:
 
             // ----- Signal processing -----
             auto start_signal_lap = std::chrono::high_resolution_clock::now();
-            processSignalQLCMS(thread_count, currentEv, hSigSS);
+            processSignalQlcmsSS(thread_count, currentEv, hSigSS, hSigBetaT);
             auto end_signal_lap = std::chrono::high_resolution_clock::now();
             duration_signal += std::chrono::duration_cast<std::chrono::duration<double>>(end_signal_lap - start_signal_lap).count();
 
@@ -1119,27 +1449,56 @@ public:
         // ----- SAVING -----
         char prefix[256];
         sprintf(prefix, "qlcms_eta-abs%g_%s_%g-%g%s", cfg.etaCut, selectionVarName, displayMoreeq, displayLess, OutputTagSuffix().c_str());
-        TH1D *hists[] = {hSigSS, hMixSS};
-        save_histograms(hists, 2, "./data/signal_mix/", prefix, displayMoreeq, displayLess);
-        AnalysisLog::instance().save("./logs", "sig_qlcms");
+        // Weighted mean betaT of the HF bin (exact, from fill statistics):
+        // bin 1 = signal pairs, bin 2 = mixed pairs; error = error on the mean.
+        TH1D* hMeanBetaT = new TH1D("hMeanBetaTSS",
+                                    ";;#LT#beta_{T}#GT (weighted)", 2, 0., 2.);
+        hMeanBetaT->GetXaxis()->SetBinLabel(1, "signal");
+        hMeanBetaT->GetXaxis()->SetBinLabel(2, "mixed");
+        hMeanBetaT->SetBinContent(1, hSigBetaT->GetMean());
+        hMeanBetaT->SetBinError(1, hSigBetaT->GetMeanError());
+        hMeanBetaT->SetBinContent(2, hMixBetaT->GetMean());
+        hMeanBetaT->SetBinError(2, hMixBetaT->GetMeanError());
+        std::cout << "[MEAN-BETAT] bin=" << displayMoreeq << "-" << displayLess
+                  << " charge=" << "SS"
+                  << " signal=" << hSigBetaT->GetMean()
+                  << " mixed=" << hMixBetaT->GetMean() << '\n';
+        TH1D *hists[] = {hSigSS, hMixSS, hSigBetaT, hMixBetaT, hMeanBetaT};
+        save_histograms(hists, 5, cfg.outputDataDir.c_str(), prefix, displayMoreeq, displayLess);
+        save_benchmark_chrono(
+            {duration_signal, duration_mix},
+            {"Signal", "Mix"},
+            "benchmarks",
+            prefix,
+            processedEventsSig,
+            processedEventsMix);
+        const QlcmsTiming timing{
+            duration_full,
+            duration_signal,
+            duration_mix,
+            static_cast<std::uint64_t>(processedEventsSig),
+            static_cast<std::uint64_t>(processedEventsMix)
+        };
+        close_program(nullptr, 0, hists, 4, nullptr, 0, fr);
+        return timing;
     }
 
-    void buildQlcmsOS() 
+    QlcmsTiming buildQlcmsOS()
     {
         // ----- INITIALIZATION & DATA LOADING -----
         TFile *fr = nullptr; TTree *t = nullptr;
         getFileTree(inputs.fileInput.c_str(), inputs.treeInput.c_str(), fr, t);
 
-        Int_t maxSize = 50000, Ntrk, hiBin, trkCharge[maxSize]; 
+        Int_t maxSize = 50000, Ntrk, hiBin, trkCharge[maxSize];
         Float_t pvZ, trkPt[maxSize], trkEta[maxSize], trkPhi[maxSize],
                 trkNpixLayers[maxSize], trkNvalidHits[maxSize], pionMass = 0.13957039;
-        Float_t HFsumET, zdcSum; 
+        Float_t HFsumET, zdcSum;
 
         t->SetBranchAddress("HFsumET", &HFsumET);
         t->SetBranchAddress("zdcSum", &zdcSum);
         t->SetBranchAddress("Ntrk", &Ntrk);
         t->SetBranchAddress("hiBin", &hiBin);
-        t->SetBranchAddress("pvZ", &pvZ); 
+        t->SetBranchAddress("pvZ", &pvZ);
         t->SetBranchAddress("trkNpixLayers", trkNpixLayers);
         t->SetBranchAddress("trkCharge", trkCharge);
         t->SetBranchAddress("trkPt", trkPt);
@@ -1173,9 +1532,15 @@ public:
         TH1D* hSigOS = new TH1D("hSigOS", ";q_{LCMS} [GeV];#Pairs", nnscale, x0, xt);
         TH1D* hMixOS = new TH1D("hMixOS", ";q_{LCMS} [GeV];#Pairs", nnscale, x0, xt);
         hSigOS->Sumw2(); hMixOS->Sumw2();
+        TH1D* hSigBetaT = new TH1D("hSigBetaTOS",
+                                   ";#beta_{T};#Pairs (weighted)", 1000, 0., 1.);
+        TH1D* hMixBetaT = new TH1D("hMixBetaTOS",
+                                   ";#beta_{T};#Pairs (weighted)", 1000, 0., 1.);
+        hSigBetaT->Sumw2(); hMixBetaT->Sumw2();
 
         Long64_t nentries = t->GetEntries();
-        int processedEventsSig = 0, processedEventsMix = 0, thread_count = std::thread::hardware_concurrency();
+        int processedEventsSig = 0, processedEventsMix = 0;
+        const int thread_count = static_cast<int>(cfg.threadCount);
 
         // ----- MAIN EVENT LOOP -----
         auto start_full = std::chrono::high_resolution_clock::now();
@@ -1193,7 +1558,7 @@ public:
             // ----- Event-level filters -----
             if (!(*selectionVar >= cfg.selVarMoreeq && *selectionVar < cfg.selVarLess)) continue;
             if (std::abs(pvZ) >= cfg.vertexDistance) continue;
-            
+
             // --- Pile-Up Cut ---
             if (!IsGoodEventPileUp(zdcSum, HFsumET)) continue;
 
@@ -1217,7 +1582,7 @@ public:
             // ----- Mixing processing -----
             auto start_mix_lap = std::chrono::high_resolution_clock::now();
             if (!pool[zBin].empty()) {
-                processMixQLCMSOS(thread_count, currentEv, pool[zBin], hMixOS);
+                processMixQlcmsOS(thread_count, currentEv, pool[zBin], hMixOS, hMixBetaT);
                 processedEventsMix++;
             }
             auto end_mix_lap = std::chrono::high_resolution_clock::now();
@@ -1225,7 +1590,7 @@ public:
 
             // ----- Signal processing -----
             auto start_signal_lap = std::chrono::high_resolution_clock::now();
-            processSignalQLCMSOS(thread_count, currentEv, hSigOS);
+            processSignalQlcmsOS(thread_count, currentEv, hSigOS, hSigBetaT);
             auto end_signal_lap = std::chrono::high_resolution_clock::now();
             duration_signal += std::chrono::duration_cast<std::chrono::duration<double>>(end_signal_lap - start_signal_lap).count();
 
@@ -1239,9 +1604,38 @@ public:
         // ----- SAVING -----
         char prefix[256];
         sprintf(prefix, "qlcms_OS_eta-abs%g_%s_%g-%g%s", cfg.etaCut, selectionVarName, displayMoreeq, displayLess, OutputTagSuffix().c_str());
-        TH1D *hists[] = {hSigOS, hMixOS};
-        save_histograms(hists, 2, "./data/signal_mix/", prefix, displayMoreeq, displayLess);
-        AnalysisLog::instance().save("./logs", "sig_OS_qlcms");
+        // Weighted mean betaT of the HF bin (exact, from fill statistics):
+        // bin 1 = signal pairs, bin 2 = mixed pairs; error = error on the mean.
+        TH1D* hMeanBetaT = new TH1D("hMeanBetaTOS",
+                                    ";;#LT#beta_{T}#GT (weighted)", 2, 0., 2.);
+        hMeanBetaT->GetXaxis()->SetBinLabel(1, "signal");
+        hMeanBetaT->GetXaxis()->SetBinLabel(2, "mixed");
+        hMeanBetaT->SetBinContent(1, hSigBetaT->GetMean());
+        hMeanBetaT->SetBinError(1, hSigBetaT->GetMeanError());
+        hMeanBetaT->SetBinContent(2, hMixBetaT->GetMean());
+        hMeanBetaT->SetBinError(2, hMixBetaT->GetMeanError());
+        std::cout << "[MEAN-BETAT] bin=" << displayMoreeq << "-" << displayLess
+                  << " charge=" << "OS"
+                  << " signal=" << hSigBetaT->GetMean()
+                  << " mixed=" << hMixBetaT->GetMean() << '\n';
+        TH1D *hists[] = {hSigOS, hMixOS, hSigBetaT, hMixBetaT, hMeanBetaT};
+        save_histograms(hists, 5, cfg.outputDataDir.c_str(), prefix, displayMoreeq, displayLess);
+        save_benchmark_chrono(
+            {duration_signal, duration_mix},
+            {"Signal", "Mix"},
+            "benchmarks",
+            prefix,
+            processedEventsSig,
+            processedEventsMix);
+        const QlcmsTiming timing{
+            duration_full,
+            duration_signal,
+            duration_mix,
+            static_cast<std::uint64_t>(processedEventsSig),
+            static_cast<std::uint64_t>(processedEventsMix)
+        };
+        close_program(nullptr, 0, hists, 4, nullptr, 0, fr);
+        return timing;
     }
 
     // ----- qtqz and q0q Analysis (2D) -----
@@ -1304,7 +1698,8 @@ public:
         hMixSS_q0q->Sumw2();
 
         Long64_t nentries = t->GetEntries();
-        int processedEventsSig = 0, processedEventsMix = 0, thread_count = std::thread::hardware_concurrency();
+        int processedEventsSig = 0, processedEventsMix = 0;
+        const int thread_count = static_cast<int>(cfg.threadCount);
 
         // ----- MAIN EVENT LOOP -----
         auto start_full = std::chrono::high_resolution_clock::now();
@@ -1368,35 +1763,57 @@ public:
         sprintf(prefix, "qtqzq0q_eta-abs%g_%s_%g-%g%s", cfg.etaCut, selectionVarName, displayMoreeq, displayLess, OutputTagSuffix().c_str());
         TH2D *hists[] = {hSigSS_q0q, hMixSS_q0q, hSigSS_qtqz, hMixSS_qtqz};
         save_benchmark_chrono({duration_full, duration_signal, duration_mix}, {"Total", "Signal", "Mix"}, "benchmarks", prefix, processedEventsSig, processedEventsMix);
-        save_histograms2d(hists, 4, "./data/signal_mix/", prefix, displayMoreeq, displayLess);
+        save_histograms2d(hists, 4, cfg.outputDataDir.c_str(), prefix, displayMoreeq, displayLess);
         AnalysisLog::instance().save("./logs", "sig_qtqzq0q");
         if (fr) { fr->Close(); delete fr; }
     }
 };
 
+std::string create_next_output_set(const std::string& baseDir) {
+    namespace fs = std::filesystem;
+    fs::create_directories(baseDir);
+
+    for (size_t setNumber = 1; ; ++setNumber) {
+        const fs::path candidate = fs::path(baseDir) / ("set_" + std::to_string(setNumber));
+        if (!fs::exists(candidate)) {
+            fs::create_directories(candidate);
+            return candidate.string() + "/";
+        }
+    }
+}
+
 // ----- Simplified Testing Main -----
-int main() {
+int main(int argc, char** argv) {
 // to compile use:
 // g++ -std=c++17 -pthread makeSignal.cpp -o makeSignal `root-config --cflags --libs` -lGenVector
 // to run use:
-// ./makeSignal
-    ROOT::EnableImplicitMT();
+// ./makeSignal --threads 30
+    try {
+        const unsigned int threadCount = parseThreadCount(argc, argv);
+        bool oppositeSign = false;
+        for (int index = 1; index < argc; ++index) {
+            if (std::string(argv[index]) == "--charge")
+                oppositeSign = std::string(argv[++index]) == "os";
+        }
+        const std::string chargeTag = oppositeSign ? "os" : "ss";
+        ROOT::EnableThreadSafety();
 
     // ----- Configuration -----
     InputParams inputs;
     inputs.fileInput = "data/merged_2760PbPbMB_pixeltracks_UCC_skim.root";
     inputs.treeInput = "demo/TreeMBUCC";
+    const std::string outputDataDir = create_next_output_set("./data/signal_mix");
+    std::cout << "Output data directory: " << outputDataDir << std::endl;
 
-    std::vector<double> centralityBins = {
-        3200.0, 3300.0, 3400.0, 3500.0, 3600.0, 3700.0, 3800.0
-    };
+    const auto& centralityBins = kAnalysisHFEdges;
     const std::vector<std::pair<bool, std::string>> correctionPasses = {
-        {true, "corrected"},
-        {false, "uncorrected"}
+        {true, "corrected"}
     };
     
     // Base parameters setup
     AnalysisParams baseCfg;
+    baseCfg.outputDataDir = outputDataDir;
+    baseCfg.threadCount = threadCount;
     baseCfg.selectionVarType = ControlVar::CENTHF;
     baseCfg.ptMin = 0.5;
     baseCfg.usePtMax = false; 
@@ -1419,7 +1836,11 @@ int main() {
     baseCfg.useSplitCut = true;  // Activated by default based on requirement
 
     // ----- Processing Loop -----
-    std::cout << "Starting analysis for " << centralityBins.size() - 1 << " bin(s)." << std::endl;
+    std::cout << "[STEP-START] name=regular_" << chargeTag << "_qinv_qlcms"
+              << " bins=" << centralityBins.size() - 1
+              << " threads=" << threadCount
+              << '\n';
+    QlcmsTiming overallQlcmsTiming;
     
     for (size_t i = 0; i < centralityBins.size() - 1; ++i) {
         for (const auto& [useCorrection, outputTag] : correctionPasses) {
@@ -1434,22 +1855,56 @@ int main() {
                       << " - " << currentCfg.selVarLess
                       << " (" << outputTag << ") ---" << std::endl;
 
+            // Use independent configurations: builders convert CENT bounds in place.
+            std::cout << "\n--- Starting buildQinv (" << chargeTag << " signal + mix) ---" << std::endl;
+            {
+                Process qinvAnalysis(inputs, currentCfg);
+                if (oppositeSign) qinvAnalysis.buildQinvOS();
+                else qinvAnalysis.buildQinvSS();
+            }
+
             Process analysis(inputs, currentCfg);
 
             // Running all analysis methods
             //std::cout << "\n--- Starting buildDeltaEtaDeltaPhi ---" << std::endl;
             //analysis.buildDeltaEtaDeltaPhi();
-            //std::cout << "\n--- Starting buildQinv ---" << std::endl;
-            //analysis.buildQinv();
             std::cout << "\n--- Starting buildQlcms ---" << std::endl;
-            analysis.buildQlcms();
-            std::cout << "\n--- Starting buildQlcmsOS ---" << std::endl;
-            analysis.buildQlcmsOS();
+            if (oppositeSign) overallQlcmsTiming += analysis.buildQlcmsOS();
+            else overallQlcmsTiming += analysis.buildQlcmsSS();
             //std::cout << "\n--- Starting buildQtqzq0q ---" << std::endl;
             //analysis.buildQtqzq0q();
         }
     }
 
+    std::cout << "[STEP-END] name=regular_qlcms_processing"
+              << " signal_events=" << overallQlcmsTiming.signalEvents
+              << " mixed_events=" << overallQlcmsTiming.mixedEvents
+              << " total_seconds=" << overallQlcmsTiming.totalSeconds
+              << " signal_seconds=" << overallQlcmsTiming.signalSeconds
+              << " mix_seconds=" << overallQlcmsTiming.mixSeconds
+              << " status=success\n";
+
+    save_benchmark_chrono(
+        {
+            overallQlcmsTiming.totalSeconds,
+            overallQlcmsTiming.signalSeconds,
+            overallQlcmsTiming.mixSeconds
+        },
+        {"Total", "Signal", "Mix"},
+        "benchmarks",
+        ("qlcms_" + chargeTag + "_all_bins_regular_corrected").c_str(),
+        checkedEventCount(overallQlcmsTiming.signalEvents),
+        checkedEventCount(overallQlcmsTiming.mixedEvents));
+    AnalysisLog::instance().save(
+        "./logs",
+        ("sig_qlcms_" + chargeTag + "_all_bins_regular_corrected").c_str());
+
     std::cout << "\nAll analysis bins finished." << std::endl;
     return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "[ERROR] step=regular_qinv_qlcms"
+                  << " reason=" << error.what()
+                  << " impact=run_aborted action=abort\n";
+        return 1;
+    }
 }

@@ -608,16 +608,19 @@ MultipleFitResults doubleRatioMixFit(ControlVar selectedControlVar,
                     const BestFitRange* bestFitRangeDR = nullptr,
                     const char* fileMatchTag = nullptr,
                     const char* comparisonFileMatchTag = nullptr,
-                    const char* comparisonFileName = nullptr)
+                    const char* comparisonFileName = nullptr,
+                    const char* inputDir = "./data/signal_mix/set_1")
 {   
     const char* qmodename = (mode == qMode::QINV) ? "qinv" : "qlcms";
     const char* selectionVarName = getSelVarName(selectedControlVar);
-    TString searchPattern = resolveSignalMixSearchPattern(
+    
+    TString searchPattern = resolveSignalMixSearchPatternWhere(
         qmodename,
         selectionVarName,
         etaMin,
         bin_low,
         bin_high,
+        inputDir, 
         fileName,
         fileMatchTag
     );

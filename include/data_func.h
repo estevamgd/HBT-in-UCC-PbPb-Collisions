@@ -22,6 +22,12 @@ enum class FitFunctionType { EXPONENTIAL = 0, GAUSSIAN = 1, LEVY = 2,
 // to reject a range in the fit
 Double_t reject_range_min = -100000.0;
 Double_t reject_range_max = 0.02;
+Bool_t reject_range_enabled = kTRUE;
+
+inline bool shouldRejectFitPoint(Double_t x)
+{
+    return reject_range_enabled && reject_range_min < x && x < reject_range_max;
+}
 
 // Foward declaration to avoid bugs
 Double_t KGamow  (Double_t *x, Double_t *par);
@@ -71,7 +77,7 @@ TF1* fitHistogram(
 // Exponential function + long range from: https://github.com/i5albg/hbt_analysis/blob/main/final_HBT.C#L44-L67
 Double_t FitExp(Double_t* x, Double_t* par){
     Double_t v = 0;
-    if(reject_range_min<x[0] && x[0]<reject_range_max){TF1::RejectPoint();}
+    if(shouldRejectFitPoint(x[0])){TF1::RejectPoint();}
     else{v= par[0]*(1 + par[1]*exp(-par[2]*x[0]/HBARC))*(1+par[3]*x[0]);}
     return v;
 }
@@ -79,7 +85,7 @@ Double_t FitExp(Double_t* x, Double_t* par){
 // Exponential + Coulomb (Bowler–Sinyukov)
 Double_t FitExpKC(Double_t* x, Double_t* par){
     Double_t v = 0;
-    if(reject_range_min < x[0] && x[0] < reject_range_max){
+    if(shouldRejectFitPoint(x[0])){
         TF1::RejectPoint();
     } else {
         Double_t parCor[2] = {1., par[1]};
@@ -91,7 +97,7 @@ Double_t FitExpKC(Double_t* x, Double_t* par){
 // Gaussian function + long range from: https://github.com/i5albg/hbt_analysis/blob/main/final_HBT.C#L44-L67
 Double_t FitGauss(Double_t* x, Double_t* par){
     Double_t v = 0;
-    if(reject_range_min<x[0] && x[0]<reject_range_max){TF1::RejectPoint();}
+    if(shouldRejectFitPoint(x[0])){TF1::RejectPoint();}
     else{v= par[0]*(1 + par[1]*exp(-pow(par[2]*x[0]/HBARC,2.)))*(1+par[3]*x[0]);}
     return v;
 } 
@@ -99,7 +105,7 @@ Double_t FitGauss(Double_t* x, Double_t* par){
 // Gaussian + Coulomb (Bowler–Sinyukov)
 Double_t FitGaussKC(Double_t* x, Double_t* par){
     Double_t v = 0;
-    if(reject_range_min < x[0] && x[0] < reject_range_max){
+    if(shouldRejectFitPoint(x[0])){
         TF1::RejectPoint();
     } else {
         Double_t parCor[2] = {2., par[1]};
@@ -111,7 +117,7 @@ Double_t FitGaussKC(Double_t* x, Double_t* par){
 // Levy function  from: https://github.com/i5albg/hbt_analysis/blob/main/final_HBT.C#L44-L67
 Double_t FitLevy(Double_t* x, Double_t* par){
     Double_t v = 0;
-    if(reject_range_min<x[0] && x[0]<reject_range_max){TF1::RejectPoint();}
+    if(shouldRejectFitPoint(x[0])){TF1::RejectPoint();}
     else{v= par[0]*(1 + par[1]*exp(-pow(par[2]*x[0]/HBARC,par[4])))*(1+par[3]*x[0]);}
     return v;
 }
@@ -123,7 +129,7 @@ Double_t FitLevy2(Double_t* x, Double_t* par){
     par2[0] = par[1]; 
     par2[1] = par[2]; 
 
-    if(reject_range_min<x[0] && x[0]<reject_range_max){TF1::RejectPoint();}
+    if(shouldRejectFitPoint(x[0])){TF1::RejectPoint();}
     else{v= 1 - par[0] + par[0]*(1 + exp(-pow(par[1]*x[0]/HBARC,par[2])))*KCoulomb(x, par2);}
     return v;
 }
@@ -131,7 +137,7 @@ Double_t FitLevy2(Double_t* x, Double_t* par){
 // Background function 
 Double_t FitBG(Double_t* x, Double_t* par){
     Double_t v = 0;
-    if(reject_range_min<x[0] && x[0]<reject_range_max){TF1::RejectPoint();}
+    if(shouldRejectFitPoint(x[0])){TF1::RejectPoint();}
     else{v= par[0]*(1 + par[1]*exp(-pow(par[2]*x[0]/HBARC,2)))*(1 - par[3]*exp(-pow(par[4]*x[0]/HBARC,2)));}
     return v;
 }
@@ -139,7 +145,7 @@ Double_t FitBG(Double_t* x, Double_t* par){
 // Double Ratio function 
 Double_t FitLevyDR(Double_t* x, Double_t* par){
     Double_t v = 0;
-    if(reject_range_min<x[0] && x[0]<reject_range_max){
+    if(shouldRejectFitPoint(x[0])){
         TF1::RejectPoint();
     } else {
         Double_t parCor[2] = {par[2], par[1]};

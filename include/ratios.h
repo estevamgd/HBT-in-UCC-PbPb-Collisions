@@ -18,7 +18,7 @@
 #include "../include/normalizer.h"
 
 static constexpr int kRatioCanvasWidth = 900;
-static constexpr int kRatioCanvasHeight = 980;
+static constexpr int kRatioCanvasHeight = 900;
 
 void saveRatio(TH1D* hRatio,
                     const char* outputPrefix,

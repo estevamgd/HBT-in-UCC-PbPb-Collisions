@@ -213,7 +213,7 @@ void drawRangeScanPValueCloudCanvas(TCanvas* canvas,
         xMax
     );
     frame->SetStats(0);
-    frame->GetXaxis()->SetTitle("HFSUMET");
+    frame->GetXaxis()->SetTitle("HF#sum E_{T}");
     frame->GetYaxis()->SetTitle("p-value");
     frame->GetYaxis()->SetRangeUser(0.0, 1.05);
     frame->Draw();
@@ -297,7 +297,7 @@ void saveRangeScanPValueCloudPlots(const std::vector<FitRangeScanPoint>& srExpPo
             Form("c_%s_%s_pvalue", ratioKey, fitCfg.name),
             Form("%s %s p-value", ratioLabel, fitCfg.displayName),
             900,
-            980
+            900
         );
 
         drawRangeScanPValueCloudCanvas(
@@ -374,7 +374,7 @@ void drawRangeScanCloudCanvas(TCanvas* canvas,
         xMax
     );
     frame->SetStats(0);
-    frame->GetXaxis()->SetTitle("HFSUMET");
+    frame->GetXaxis()->SetTitle("HF#sum E_{T}");
     frame->GetYaxis()->SetTitle(rangeScanParamAxisTitle(param));
     frame->GetYaxis()->SetRangeUser(yMin - padding, yMax + padding);
     frame->Draw();
@@ -477,7 +477,7 @@ void saveRangeScanCloudPlots(const std::vector<FitRangeScanPoint>& srPoints,
                     Form("c_%s_%s_p%.0f", ratioKey, rangeScanParamName(param), minPValue * 1000.0),
                     Form("%s %s p-value > %.2f", ratioLabel, rangeScanParamName(param), minPValue),
                     900,
-                    980
+                    900
                 );
 
                 drawRangeScanCloudCanvas(
@@ -574,6 +574,10 @@ void resultPlots(double bins[], size_t numBins){
     std::vector<double> sr_p_values_exp, sr_p_values_levy;
     std::vector<double> dr_p_values_exp, dr_p_values_levy;
 
+    // Alpha (Levy only — Exponential and Gaussian have no alpha parameter)
+    std::vector<double> sr_alpha_values_levy, sr_alpha_erros_levy;
+    std::vector<double> dr_alpha_values_levy, dr_alpha_erros_levy;
+
     std::vector<std::string> bin_labels;
     std::vector<FitRangeScanPoint> srRangeScanPointsLevy;
     std::vector<FitRangeScanPoint> drRangeScanPointsLevy;
@@ -596,14 +600,14 @@ void resultPlots(double bins[], size_t numBins){
             modeLCMS,
             fitMin, fitMax, fitMinBg,
             plotXMin, plotXMax, plotYMin, plotYMax,
-            &scanCfgSR,
-            &scanCfgDR,
+            nullptr,
+            nullptr,
             nullptr,
             &srRangeScanPointsLevy,
             &drRangeScanPointsLevy,
             nullptr,
             nullptr,
-            "corrected"
+            nullptr
         );
 
         int j = 0;
@@ -627,6 +631,10 @@ void resultPlots(double bins[], size_t numBins){
                     sr_y_values_levy.push_back({R, lambda});
                     sr_y_erros_levy.push_back({RErr, lambdaErr});
                     sr_p_values_levy.push_back(pValue);
+                    double alpha    = res->Parameter(2);
+                    double alphaErr = res->ParError(2);
+                    sr_alpha_values_levy.push_back(alpha);
+                    sr_alpha_erros_levy.push_back(alphaErr);
                 }
             } else if (fitResults.modelNames[j].find("dr") != std::string::npos) {
                 if (fitResults.modelNames[j].find("Exponential") != std::string::npos) {
@@ -640,6 +648,10 @@ void resultPlots(double bins[], size_t numBins){
                     dr_y_values_levy.push_back({R, lambda});
                     dr_y_erros_levy.push_back({RErr, lambdaErr});
                     dr_p_values_levy.push_back(pValue);
+                    double alpha    = res->Parameter(2);
+                    double alphaErr = res->ParError(2);
+                    dr_alpha_values_levy.push_back(alpha);
+                    dr_alpha_erros_levy.push_back(alphaErr);
                 }
             }
             j++;
@@ -654,14 +666,14 @@ void resultPlots(double bins[], size_t numBins){
             modeLCMS,
             fitMin, fitMax, fitMinBg,
             plotXMin, plotXMax, plotYMin, plotYMax,
-            &scanCfgExpSR,
-            &scanCfgExpDR,
+            nullptr,
+            nullptr,
             nullptr,
             &srRangeScanPointsExp,
             &drRangeScanPointsExp,
             nullptr,
             nullptr,
-            "corrected"
+            nullptr
         );
 
         bin_labels.push_back(binLabel);
@@ -673,24 +685,19 @@ void resultPlots(double bins[], size_t numBins){
         x[i] = i + 1.0;
     }
 
-    TCanvas* c1_R = new TCanvas("c1_R", "Single Ratio", 900, 980);
-    TCanvas* c1_lambda = new TCanvas("c1_lambda", "Single Lambda", 900, 980);
-    TCanvas* c2_R = new TCanvas("c2_R", "Double Ratio", 900, 980);
-    TCanvas* c2_lambda = new TCanvas("c2_lambda", "Double Lambda", 900, 980);
-    TCanvas* c1_pvalue = new TCanvas("c1_pvalue", "Single p-value", 900, 980);
-    TCanvas* c2_pvalue = new TCanvas("c2_pvalue", "Double p-value", 900, 980);
-    c1_R->SetTopMargin(0.10);
-    c1_lambda->SetTopMargin(0.10);
-    c2_R->SetTopMargin(0.10);
-    c2_lambda->SetTopMargin(0.10);
-    c1_pvalue->SetTopMargin(0.10);
-    c2_pvalue->SetTopMargin(0.10);
-    c1_R->SetBottomMargin(0.12);
-    c1_lambda->SetBottomMargin(0.12);
-    c2_R->SetBottomMargin(0.12);
-    c2_lambda->SetBottomMargin(0.12);
-    c1_pvalue->SetBottomMargin(0.12);
-    c2_pvalue->SetBottomMargin(0.12);
+    TCanvas* c1_R      = new TCanvas("c1_R",      "Single Ratio",   900, 900);
+    TCanvas* c1_lambda = new TCanvas("c1_lambda",  "Single Lambda",  900, 900);
+    TCanvas* c1_alpha  = new TCanvas("c1_alpha",   "Single Alpha",   900, 900);
+    TCanvas* c2_R      = new TCanvas("c2_R",       "Double Ratio",   900, 900);
+    TCanvas* c2_lambda = new TCanvas("c2_lambda",  "Double Lambda",  900, 900);
+    TCanvas* c2_alpha  = new TCanvas("c2_alpha",   "Double Alpha",   900, 900);
+    TCanvas* c1_pvalue = new TCanvas("c1_pvalue",  "Single p-value", 900, 900);
+    TCanvas* c2_pvalue = new TCanvas("c2_pvalue",  "Double p-value", 900, 900);
+
+    for (TCanvas* c : {c1_R, c1_lambda, c1_alpha, c2_R, c2_lambda, c2_alpha, c1_pvalue, c2_pvalue}) {
+        c->SetTopMargin(0.10);
+        c->SetBottomMargin(0.12);
+    }
 
     std::vector<double> sr_R_exp, sr_R_gaus, sr_R_levy;
     std::vector<double> sr_lambda_exp, sr_lambda_gaus, sr_lambda_levy;
@@ -739,6 +746,8 @@ void resultPlots(double bins[], size_t numBins){
     TGraphErrors* gr_sr_lambda_exp = new TGraphErrors(n, x.data(), sr_lambda_exp.data(), xErr.data(), sr_lambda_err_exp.data());
     TGraphErrors* gr_sr_lambda_gaus = new TGraphErrors(n, x.data(), sr_lambda_gaus.data(), xErr.data(), sr_lambda_err_gaus.data());
     TGraphErrors* gr_sr_lambda_levy = new TGraphErrors(n, x.data(), sr_lambda_levy.data(), xErr.data(), sr_lambda_err_levy.data());
+
+    TGraphErrors* gr_sr_alpha_levy = new TGraphErrors(n, x.data(), sr_alpha_values_levy.data(), xErr.data(), sr_alpha_erros_levy.data());
     
     TGraphErrors* gr_dr_R_exp = new TGraphErrors(n, x.data(), dr_R_exp.data(), xErr.data(), dr_R_err_exp.data());
     TGraphErrors* gr_dr_R_gaus = new TGraphErrors(n, x.data(), dr_R_gaus.data(), xErr.data(), dr_R_err_gaus.data());
@@ -747,6 +756,8 @@ void resultPlots(double bins[], size_t numBins){
     TGraphErrors* gr_dr_lambda_exp = new TGraphErrors(n, x.data(), dr_lambda_exp.data(), xErr.data(), dr_lambda_err_exp.data());
     TGraphErrors* gr_dr_lambda_gaus = new TGraphErrors(n, x.data(), dr_lambda_gaus.data(), xErr.data(), dr_lambda_err_gaus.data());
     TGraphErrors* gr_dr_lambda_levy = new TGraphErrors(n, x.data(), dr_lambda_levy.data(), xErr.data(), dr_lambda_err_levy.data());
+
+    TGraphErrors* gr_dr_alpha_levy = new TGraphErrors(n, x.data(), dr_alpha_values_levy.data(), xErr.data(), dr_alpha_erros_levy.data());
 
     std::vector<double> pValueErr(n, 0.0);
     TGraphErrors* gr_sr_pvalue_exp = new TGraphErrors(n, x.data(), sr_p_values_exp.data(), xErr.data(), pValueErr.data());
@@ -759,78 +770,56 @@ void resultPlots(double bins[], size_t numBins){
     gr_dr_R_exp->SetTitle("R - Double Ratio");
     gr_dr_lambda_exp->SetTitle("Lambda - Double Ratio");
 
-    gr_sr_R_exp->SetMarkerStyle(20);
-    gr_sr_R_gaus->SetMarkerStyle(21);
-    gr_sr_R_levy->SetMarkerStyle(22);
-    gr_sr_lambda_exp->SetMarkerStyle(20);
-    gr_sr_lambda_gaus->SetMarkerStyle(21);
-    gr_sr_lambda_levy->SetMarkerStyle(22);
-    gr_dr_R_exp->SetMarkerStyle(20);
-    gr_dr_R_gaus->SetMarkerStyle(21);
-    gr_dr_R_levy->SetMarkerStyle(22);
-    gr_dr_lambda_exp->SetMarkerStyle(20);
-    gr_dr_lambda_gaus->SetMarkerStyle(21);
-    gr_dr_lambda_levy->SetMarkerStyle(22);
-    gr_sr_pvalue_exp->SetMarkerStyle(20);
-    gr_sr_pvalue_levy->SetMarkerStyle(22);
-    gr_dr_pvalue_exp->SetMarkerStyle(20);
-    gr_dr_pvalue_levy->SetMarkerStyle(22);
+    // Marker styles
+    for (TGraphErrors* g : {gr_sr_R_exp, gr_sr_lambda_exp, gr_dr_R_exp, gr_dr_lambda_exp,
+                             gr_sr_pvalue_exp, gr_dr_pvalue_exp}) {
+        g->SetMarkerStyle(20);
+    }
+    for (TGraphErrors* g : {gr_sr_R_gaus, gr_sr_lambda_gaus, gr_dr_R_gaus, gr_dr_lambda_gaus}) {
+        g->SetMarkerStyle(21);
+    }
+    for (TGraphErrors* g : {gr_sr_R_levy, gr_sr_lambda_levy, gr_sr_alpha_levy,
+                             gr_dr_R_levy, gr_dr_lambda_levy, gr_dr_alpha_levy,
+                             gr_sr_pvalue_levy, gr_dr_pvalue_levy}) {
+        g->SetMarkerStyle(22);
+    }
 
-    gr_sr_R_exp->SetMarkerColor(kRed + 1);
-    gr_sr_R_gaus->SetMarkerColor(kBlue + 1);
-    gr_sr_R_levy->SetMarkerColor(kGreen + 2);
-    gr_sr_lambda_exp->SetMarkerColor(kRed + 1);
-    gr_sr_lambda_gaus->SetMarkerColor(kBlue + 1);
-    gr_sr_lambda_levy->SetMarkerColor(kGreen + 2);
-    gr_dr_R_exp->SetMarkerColor(kRed + 1);
-    gr_dr_R_gaus->SetMarkerColor(kBlue + 1);
-    gr_dr_R_levy->SetMarkerColor(kGreen + 2);
-    gr_dr_lambda_exp->SetMarkerColor(kRed + 1);
-    gr_dr_lambda_gaus->SetMarkerColor(kBlue + 1);
-    gr_dr_lambda_levy->SetMarkerColor(kGreen + 2);
-    gr_sr_pvalue_exp->SetMarkerColor(kRed + 1);
-    gr_sr_pvalue_levy->SetMarkerColor(kGreen + 2);
-    gr_dr_pvalue_exp->SetMarkerColor(kRed + 1);
-    gr_dr_pvalue_levy->SetMarkerColor(kGreen + 2);
+    // Colors
+    for (TGraphErrors* g : {gr_sr_R_exp, gr_sr_lambda_exp, gr_dr_R_exp, gr_dr_lambda_exp,
+                             gr_sr_pvalue_exp, gr_dr_pvalue_exp}) {
+        g->SetMarkerColor(kRed + 1);
+        g->SetLineColor(kRed + 1);
+    }
+    for (TGraphErrors* g : {gr_sr_R_gaus, gr_sr_lambda_gaus, gr_dr_R_gaus, gr_dr_lambda_gaus}) {
+        g->SetMarkerColor(kBlue + 1);
+        g->SetLineColor(kBlue + 1);
+    }
+    for (TGraphErrors* g : {gr_sr_R_levy, gr_sr_lambda_levy, gr_sr_alpha_levy,
+                             gr_dr_R_levy, gr_dr_lambda_levy, gr_dr_alpha_levy,
+                             gr_sr_pvalue_levy, gr_dr_pvalue_levy}) {
+        g->SetMarkerColor(kGreen + 2);
+        g->SetLineColor(kGreen + 2);
+    }
 
-    gr_sr_R_exp->SetLineColor(kRed + 1);
-    gr_sr_R_gaus->SetLineColor(kBlue + 1);
-    gr_sr_R_levy->SetLineColor(kGreen + 2);
-    gr_sr_lambda_exp->SetLineColor(kRed + 1);
-    gr_sr_lambda_gaus->SetLineColor(kBlue + 1);
-    gr_sr_lambda_levy->SetLineColor(kGreen + 2);
-    gr_dr_R_exp->SetLineColor(kRed + 1);
-    gr_dr_R_gaus->SetLineColor(kBlue + 1);
-    gr_dr_R_levy->SetLineColor(kGreen + 2);
-    gr_dr_lambda_exp->SetLineColor(kRed + 1);
-    gr_dr_lambda_gaus->SetLineColor(kBlue + 1);
-    gr_dr_lambda_levy->SetLineColor(kGreen + 2);
-    gr_sr_pvalue_exp->SetLineColor(kRed + 1);
-    gr_sr_pvalue_levy->SetLineColor(kGreen + 2);
-    gr_dr_pvalue_exp->SetLineColor(kRed + 1);
-    gr_dr_pvalue_levy->SetLineColor(kGreen + 2);
+    // Line widths
+    for (TGraphErrors* g : {gr_sr_R_exp, gr_sr_R_gaus, gr_sr_R_levy,
+                             gr_sr_lambda_exp, gr_sr_lambda_gaus, gr_sr_lambda_levy,
+                             gr_sr_alpha_levy,
+                             gr_dr_R_exp, gr_dr_R_gaus, gr_dr_R_levy,
+                             gr_dr_lambda_exp, gr_dr_lambda_gaus, gr_dr_lambda_levy,
+                             gr_dr_alpha_levy,
+                             gr_sr_pvalue_exp, gr_sr_pvalue_levy,
+                             gr_dr_pvalue_exp, gr_dr_pvalue_levy}) {
+        g->SetLineWidth(2);
+    }
 
-    gr_sr_R_exp->SetLineWidth(2);
-    gr_sr_R_gaus->SetLineWidth(2);
-    gr_sr_R_levy->SetLineWidth(2);
-    gr_sr_lambda_exp->SetLineWidth(2);
-    gr_sr_lambda_gaus->SetLineWidth(2);
-    gr_sr_lambda_levy->SetLineWidth(2);
-    gr_dr_R_exp->SetLineWidth(2);
-    gr_dr_R_gaus->SetLineWidth(2);
-    gr_dr_R_levy->SetLineWidth(2);
-    gr_dr_lambda_exp->SetLineWidth(2);
-    gr_dr_lambda_gaus->SetLineWidth(2);
-    gr_dr_lambda_levy->SetLineWidth(2);
-    gr_sr_pvalue_exp->SetLineWidth(2);
-    gr_sr_pvalue_levy->SetLineWidth(2);
-    gr_dr_pvalue_exp->SetLineWidth(2);
-    gr_dr_pvalue_levy->SetLineWidth(2);
-
+    // ------------------------------------------------------------------
+    // Frame and drawing helpers
+    // ------------------------------------------------------------------
     auto setup_frame = [&](const char* name, const char* yTitle, double yMin, double yMax) {
         TH1F* frame = new TH1F(name, "", n, 0.5, n + 0.5);
         frame->SetStats(0);
-        frame->GetXaxis()->SetTitle("HFsumET bin");
+        frame->GetXaxis()->SetTitle("HF#sum E_{T}");
         frame->GetYaxis()->SetTitle(yTitle);
         frame->GetYaxis()->SetRangeUser(yMin, yMax);
         for (int i = 0; i < n; i++) {
@@ -857,6 +846,23 @@ void resultPlots(double bins[], size_t numBins){
         legend->AddEntry(g1, "Exponential", "lp");
         legend->AddEntry(g2, "Gaussian", "lp");
         legend->AddEntry(g3, "Levy", "lp");
+        legend->Draw();
+        drawCMSHeaders("#bf{CMS} #it{Work in Progress}", headerTitle, 3.0);
+    };
+
+    auto draw_one_graph = [&](TCanvas* canvas,
+                              TH1F* frame,
+                              const char* headerTitle,
+                              TGraphErrors* graph,
+                              const char* legendLabel) {
+        canvas->cd();
+        frame->Draw();
+        graph->Draw("LP SAME");
+
+        TLegend* legend = new TLegend(0.70, 0.78, 0.90, 0.88);
+        legend->SetBorderSize(0);
+        legend->SetFillStyle(0);
+        legend->AddEntry(graph, legendLabel, "lp");
         legend->Draw();
         drawCMSHeaders("#bf{CMS} #it{Work in Progress}", headerTitle, 3.0);
     };
@@ -888,27 +894,40 @@ void resultPlots(double bins[], size_t numBins){
         drawCMSHeaders("#bf{CMS} #it{Work in Progress}", headerTitle, 3.0);
     };
 
-    TH1F* frame_sr_R = setup_frame("frame_sr_R", "R [fm]", 3.0, 12.0);
-    TH1F* frame_sr_lambda = setup_frame("frame_sr_lambda", "#lambda", 0.0, 1.2);
-    TH1F* frame_dr_R = setup_frame("frame_dr_R", "R [fm]", 3.0, 12.0);
-    TH1F* frame_dr_lambda = setup_frame("frame_dr_lambda", "#lambda", 0.0, 1.2);
-    TH1F* frame_sr_pvalue = setup_frame("frame_sr_pvalue", "p-value", 0.0, 1.05);
-    TH1F* frame_dr_pvalue = setup_frame("frame_dr_pvalue", "p-value", 0.0, 1.05);
+    // ------------------------------------------------------------------
+    // Frames
+    // ------------------------------------------------------------------
+    TH1F* frame_sr_R      = setup_frame("frame_sr_R",      "R [fm]",   3.0, 12.0);
+    TH1F* frame_sr_lambda = setup_frame("frame_sr_lambda",  "#lambda",  0.0,  1.2);
+    TH1F* frame_sr_alpha  = setup_frame("frame_sr_alpha",   "#alpha",   0.0,  3.0);
+    TH1F* frame_dr_R      = setup_frame("frame_dr_R",       "R [fm]",   3.0, 12.0);
+    TH1F* frame_dr_lambda = setup_frame("frame_dr_lambda",  "#lambda",  0.0,  1.2);
+    TH1F* frame_dr_alpha  = setup_frame("frame_dr_alpha",   "#alpha",   0.0,  3.0);
+    TH1F* frame_sr_pvalue = setup_frame("frame_sr_pvalue",  "p-value",  0.0,  1.05);
+    TH1F* frame_dr_pvalue = setup_frame("frame_dr_pvalue",  "p-value",  0.0,  1.05);
 
-    draw_three_graphs(c1_R, frame_sr_R, "PbPb 2.76 TeV | Single Ratio", gr_sr_R_exp, gr_sr_R_gaus, gr_sr_R_levy);
-    draw_three_graphs(c1_lambda, frame_sr_lambda, "PbPb 2.76 TeV | Single Ratio", gr_sr_lambda_exp, gr_sr_lambda_gaus, gr_sr_lambda_levy);
-    draw_three_graphs(c2_R, frame_dr_R, "PbPb 2.76 TeV | Double Ratio", gr_dr_R_exp, gr_dr_R_gaus, gr_dr_R_levy);
-    draw_three_graphs(c2_lambda, frame_dr_lambda, "PbPb 2.76 TeV | Double Ratio", gr_dr_lambda_exp, gr_dr_lambda_gaus, gr_dr_lambda_levy);
+    // ------------------------------------------------------------------
+    // Draw
+    // ------------------------------------------------------------------
+    draw_three_graphs(c1_R,      frame_sr_R,      "PbPb 2.76 TeV | Single Ratio",          gr_sr_R_exp,      gr_sr_R_gaus,      gr_sr_R_levy);
+    draw_three_graphs(c1_lambda, frame_sr_lambda,  "PbPb 2.76 TeV | Single Ratio",          gr_sr_lambda_exp, gr_sr_lambda_gaus, gr_sr_lambda_levy);
+    draw_one_graph   (c1_alpha,  frame_sr_alpha,   "PbPb 2.76 TeV | Single Ratio | #alpha", gr_sr_alpha_levy, "Levy");
+    draw_three_graphs(c2_R,      frame_dr_R,       "PbPb 2.76 TeV | Double Ratio",          gr_dr_R_exp,      gr_dr_R_gaus,      gr_dr_R_levy);
+    draw_three_graphs(c2_lambda, frame_dr_lambda,  "PbPb 2.76 TeV | Double Ratio",          gr_dr_lambda_exp, gr_dr_lambda_gaus, gr_dr_lambda_levy);
+    draw_one_graph   (c2_alpha,  frame_dr_alpha,   "PbPb 2.76 TeV | Double Ratio | #alpha", gr_dr_alpha_levy, "Levy");
     draw_two_graphs_with_p005(c1_pvalue, frame_sr_pvalue, "PbPb 2.76 TeV | Single Ratio | p-value", gr_sr_pvalue_exp, gr_sr_pvalue_levy);
     draw_two_graphs_with_p005(c2_pvalue, frame_dr_pvalue, "PbPb 2.76 TeV | Double Ratio | p-value", gr_dr_pvalue_exp, gr_dr_pvalue_levy);
 
-    TCanvas* canvases[] = {c1_R, c1_lambda, c2_R, c2_lambda};
+    // ------------------------------------------------------------------
+    // Save
+    // ------------------------------------------------------------------
+    TCanvas* canvases[]      = {c1_R, c1_lambda, c1_alpha, c2_R, c2_lambda, c2_alpha};
     TCanvas* pValueCanvases[] = {c1_pvalue, c2_pvalue};
-    const char* outputPath = "./imgs/test/resultPlots/";
+    const char* outputPath   = "./imgs/test/resultPlots/";
     const char* outputPrefix = "resultPlots";
 
-    save_canvas_images(canvases, 4, outputPath, outputPrefix, "png");
-    save_canvas_images(canvases, 4, outputPath, outputPrefix, "pdf");
+    save_canvas_images(canvases,      6, outputPath, outputPrefix,      "png");
+    save_canvas_images(canvases,      6, outputPath, outputPrefix,      "pdf");
     save_canvas_images(pValueCanvases, 2, outputPath, "resultPlotsPValue", "png");
     save_canvas_images(pValueCanvases, 2, outputPath, "resultPlotsPValue", "pdf");
     saveRangeScanCloudPlots(
@@ -965,8 +984,10 @@ void resultPlotsLevyAlpha1Seed(double bins[], size_t numBins){
 
     std::vector<double> sr_R_values, sr_R_errors;
     std::vector<double> sr_lambda_values, sr_lambda_errors;
+    std::vector<double> sr_alpha_values, sr_alpha_errors;
     std::vector<double> dr_R_values, dr_R_errors;
     std::vector<double> dr_lambda_values, dr_lambda_errors;
+    std::vector<double> dr_alpha_values, dr_alpha_errors;
     std::vector<std::string> bin_labels;
 
     for (size_t i = 0; i + 1 < numBins; i++) {
@@ -987,28 +1008,34 @@ void resultPlotsLevyAlpha1Seed(double bins[], size_t numBins){
             fitMin, fitMax, fitMinBg,
             plotXMin, plotXMax, plotYMin, plotYMax,
             nullptr,
-            "corrected"
+            nullptr
         );
 
         for (size_t j = 0; j < fitResults.results.size(); ++j) {
             const auto& res = fitResults.results[j];
             const auto& modelName = fitResults.modelNames[j];
 
-            double lambda = res->Parameter(0);
-            double R = res->Parameter(1);
+            double lambda    = res->Parameter(0);
+            double R         = res->Parameter(1);
+            double alpha     = res->Parameter(2);
             double lambdaErr = res->ParError(0);
-            double RErr = res->ParError(1);
+            double RErr      = res->ParError(1);
+            double alphaErr  = res->ParError(2);
 
             if (modelName.find("sr_") == 0) {
                 sr_R_values.push_back(R);
                 sr_R_errors.push_back(RErr);
                 sr_lambda_values.push_back(lambda);
                 sr_lambda_errors.push_back(lambdaErr);
+                sr_alpha_values.push_back(alpha);
+                sr_alpha_errors.push_back(alphaErr);
             } else if (modelName.find("dr_") == 0) {
                 dr_R_values.push_back(R);
                 dr_R_errors.push_back(RErr);
                 dr_lambda_values.push_back(lambda);
                 dr_lambda_errors.push_back(lambdaErr);
+                dr_alpha_values.push_back(alpha);
+                dr_alpha_errors.push_back(alphaErr);
             }
         }
 
@@ -1021,23 +1048,24 @@ void resultPlotsLevyAlpha1Seed(double bins[], size_t numBins){
         x[i] = i + 1.0;
     }
 
-    TCanvas* c1_R = new TCanvas("c1_R_alpha1seed", "Single Ratio Levy Seed", 900, 980);
-    TCanvas* c1_lambda = new TCanvas("c1_lambda_alpha1seed", "Single Lambda Levy Seed", 900, 980);
-    TCanvas* c2_R = new TCanvas("c2_R_alpha1seed", "Double Ratio Levy Seed", 900, 980);
-    TCanvas* c2_lambda = new TCanvas("c2_lambda_alpha1seed", "Double Lambda Levy Seed", 900, 980);
-    c1_R->SetTopMargin(0.10);
-    c1_lambda->SetTopMargin(0.10);
-    c2_R->SetTopMargin(0.10);
-    c2_lambda->SetTopMargin(0.10);
-    c1_R->SetBottomMargin(0.12);
-    c1_lambda->SetBottomMargin(0.12);
-    c2_R->SetBottomMargin(0.12);
-    c2_lambda->SetBottomMargin(0.12);
+    TCanvas* c1_R      = new TCanvas("c1_R_alpha1seed",      "Single Ratio Levy Seed",  900, 900);
+    TCanvas* c1_lambda = new TCanvas("c1_lambda_alpha1seed",  "Single Lambda Levy Seed", 900, 900);
+    TCanvas* c1_alpha  = new TCanvas("c1_alpha_alpha1seed",   "Single Alpha Levy Seed",  900, 900);
+    TCanvas* c2_R      = new TCanvas("c2_R_alpha1seed",       "Double Ratio Levy Seed",  900, 900);
+    TCanvas* c2_lambda = new TCanvas("c2_lambda_alpha1seed",  "Double Lambda Levy Seed", 900, 900);
+    TCanvas* c2_alpha  = new TCanvas("c2_alpha_alpha1seed",   "Double Alpha Levy Seed",  900, 900);
 
-    TGraphErrors* gr_sr_R = new TGraphErrors(n, x.data(), sr_R_values.data(), xErr.data(), sr_R_errors.data());
-    TGraphErrors* gr_sr_lambda = new TGraphErrors(n, x.data(), sr_lambda_values.data(), xErr.data(), sr_lambda_errors.data());
-    TGraphErrors* gr_dr_R = new TGraphErrors(n, x.data(), dr_R_values.data(), xErr.data(), dr_R_errors.data());
-    TGraphErrors* gr_dr_lambda = new TGraphErrors(n, x.data(), dr_lambda_values.data(), xErr.data(), dr_lambda_errors.data());
+    for (TCanvas* c : {c1_R, c1_lambda, c1_alpha, c2_R, c2_lambda, c2_alpha}) {
+        c->SetTopMargin(0.10);
+        c->SetBottomMargin(0.12);
+    }
+
+    TGraphErrors* gr_sr_R      = new TGraphErrors(n, x.data(), sr_R_values.data(),      xErr.data(), sr_R_errors.data());
+    TGraphErrors* gr_sr_lambda = new TGraphErrors(n, x.data(), sr_lambda_values.data(),  xErr.data(), sr_lambda_errors.data());
+    TGraphErrors* gr_sr_alpha  = new TGraphErrors(n, x.data(), sr_alpha_values.data(),   xErr.data(), sr_alpha_errors.data());
+    TGraphErrors* gr_dr_R      = new TGraphErrors(n, x.data(), dr_R_values.data(),       xErr.data(), dr_R_errors.data());
+    TGraphErrors* gr_dr_lambda = new TGraphErrors(n, x.data(), dr_lambda_values.data(),  xErr.data(), dr_lambda_errors.data());
+    TGraphErrors* gr_dr_alpha  = new TGraphErrors(n, x.data(), dr_alpha_values.data(),   xErr.data(), dr_alpha_errors.data());
 
     auto style_graph = [](TGraphErrors* graph, int color, int markerStyle) {
         graph->SetMarkerStyle(markerStyle);
@@ -1046,15 +1074,15 @@ void resultPlotsLevyAlpha1Seed(double bins[], size_t numBins){
         graph->SetLineWidth(2);
     };
 
-    style_graph(gr_sr_R, kGreen + 2, 22);
-    style_graph(gr_sr_lambda, kGreen + 2, 22);
-    style_graph(gr_dr_R, kGreen + 2, 22);
-    style_graph(gr_dr_lambda, kGreen + 2, 22);
+    for (TGraphErrors* g : {gr_sr_R, gr_sr_lambda, gr_sr_alpha,
+                             gr_dr_R, gr_dr_lambda, gr_dr_alpha}) {
+        style_graph(g, kGreen + 2, 22);
+    }
 
     auto setup_frame = [&](const char* name, const char* yTitle, double yMin, double yMax) {
         TH1F* frame = new TH1F(name, "", n, 0.5, n + 0.5);
         frame->SetStats(0);
-        frame->GetXaxis()->SetTitle("HFsumET bin");
+        frame->GetXaxis()->SetTitle("HF#sum E_{T}");
         frame->GetYaxis()->SetTitle(yTitle);
         frame->GetYaxis()->SetRangeUser(yMin, yMax);
         for (int i = 0; i < n; i++) {
@@ -1079,22 +1107,26 @@ void resultPlotsLevyAlpha1Seed(double bins[], size_t numBins){
         drawCMSHeaders("#bf{CMS} #it{Work in Progress}", headerTitle, 3.0);
     };
 
-    TH1F* frame_sr_R = setup_frame("frame_sr_R_alpha1seed", "R [fm]", 0.0, 10.0);
-    TH1F* frame_sr_lambda = setup_frame("frame_sr_lambda_alpha1seed", "#lambda", 0.0, 1.2);
-    TH1F* frame_dr_R = setup_frame("frame_dr_R_alpha1seed", "R [fm]", 0.0, 10.0);
-    TH1F* frame_dr_lambda = setup_frame("frame_dr_lambda_alpha1seed", "#lambda", 0.0, 1.2);
+    TH1F* frame_sr_R      = setup_frame("frame_sr_R_alpha1seed",     "R [fm]",  0.0, 10.0);
+    TH1F* frame_sr_lambda = setup_frame("frame_sr_lambda_alpha1seed", "#lambda", 0.0,  1.2);
+    TH1F* frame_sr_alpha  = setup_frame("frame_sr_alpha_alpha1seed",  "#alpha",  0.0,  3.0);
+    TH1F* frame_dr_R      = setup_frame("frame_dr_R_alpha1seed",      "R [fm]",  0.0, 10.0);
+    TH1F* frame_dr_lambda = setup_frame("frame_dr_lambda_alpha1seed", "#lambda", 0.0,  1.2);
+    TH1F* frame_dr_alpha  = setup_frame("frame_dr_alpha_alpha1seed",  "#alpha",  0.0,  3.0);
 
-    draw_graph(c1_R, frame_sr_R, "PbPb 2.76 TeV | Single Ratio | Levy (#alpha=1 seed)", gr_sr_R);
+    draw_graph(c1_R,      frame_sr_R,      "PbPb 2.76 TeV | Single Ratio | Levy (#alpha=1 seed)", gr_sr_R);
     draw_graph(c1_lambda, frame_sr_lambda, "PbPb 2.76 TeV | Single Ratio | Levy (#alpha=1 seed)", gr_sr_lambda);
-    draw_graph(c2_R, frame_dr_R, "PbPb 2.76 TeV | Double Ratio | Levy (#alpha=1 seed)", gr_dr_R);
+    draw_graph(c1_alpha,  frame_sr_alpha,  "PbPb 2.76 TeV | Single Ratio | Levy (#alpha=1 seed)", gr_sr_alpha);
+    draw_graph(c2_R,      frame_dr_R,      "PbPb 2.76 TeV | Double Ratio | Levy (#alpha=1 seed)", gr_dr_R);
     draw_graph(c2_lambda, frame_dr_lambda, "PbPb 2.76 TeV | Double Ratio | Levy (#alpha=1 seed)", gr_dr_lambda);
+    draw_graph(c2_alpha,  frame_dr_alpha,  "PbPb 2.76 TeV | Double Ratio | Levy (#alpha=1 seed)", gr_dr_alpha);
 
-    TCanvas* canvases[] = {c1_R, c1_lambda, c2_R, c2_lambda};
-    const char* outputPath = "./imgs/test/resultPlots/";
+    TCanvas* canvases[] = {c1_R, c1_lambda, c1_alpha, c2_R, c2_lambda, c2_alpha};
+    const char* outputPath   = "./imgs/test/resultPlots/";
     const char* outputPrefix = "resultPlotsLevyAlpha1Seed";
 
-    save_canvas_images(canvases, 4, outputPath, outputPrefix, "png");
-    save_canvas_images(canvases, 4, outputPath, outputPrefix, "pdf");
+    save_canvas_images(canvases, 6, outputPath, outputPrefix, "png");
+    save_canvas_images(canvases, 6, outputPath, outputPrefix, "pdf");
 
     std::cout << "Saved result plots to: " << outputPath << std::endl;
 
@@ -1204,7 +1236,7 @@ void findBestFits(bool scanBestFits = true){
                     nullptr,
                     &srScanPoints,
                     &drScanPoints,
-                    "corrected"
+                    nullptr
                 );
 
                 srBestFits.push_back(scannedRanges.singleRatio);
@@ -1269,7 +1301,7 @@ void findBestFits(bool scanBestFits = true){
                 nullptr,
                 srRange,
                 drRange,
-                "corrected"
+                nullptr
             );
        }
 

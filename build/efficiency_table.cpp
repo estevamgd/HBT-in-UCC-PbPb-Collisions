@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "../include/hf_bins.h"
 
 // Same method as the reference Python code:
 //   1. read the five HYDJET rTotalEff3D efficiency histograms;
@@ -169,6 +170,70 @@ std::vector<NtrkPoint> read_ntrk_file(const std::string& filename, const std::st
         throw std::runtime_error("Nenhuma linha selector=" + selector + " encontrada em " + filename);
     }
     return rows;
+}
+
+void validate_and_fill_hf_targets(std::vector<NtrkPoint>& targets) {
+    constexpr double tolerance = 1e-9;
+    const size_t expectedCount = kAnalysisHFEdges.size() - 1;
+
+    if (targets.size() != expectedCount) {
+        throw std::runtime_error(
+            "Esperava " + std::to_string(expectedCount) +
+            " bins HFSUMET de 3200 a 3800, mas encontrei " +
+            std::to_string(targets.size()) + ". Rode novamente o NCH_RAW atualizado."
+        );
+    }
+
+    for (size_t i = 0; i < targets.size(); ++i) {
+        const double expectedLow = kAnalysisHFEdges[i];
+        const double expectedHigh = kAnalysisHFEdges[i + 1];
+        if (std::abs(targets[i].low - expectedLow) > tolerance ||
+            std::abs(targets[i].high - expectedHigh) > tolerance) {
+            throw std::runtime_error(
+                "Bin HFSUMET inesperado na linha " + std::to_string(i + 1) +
+                ": esperado [" + fmt(expectedLow, 0) + ", " + fmt(expectedHigh, 0) +
+                "), encontrado [" + fmt(targets[i].low, 0) + ", " +
+                fmt(targets[i].high, 0) + ")."
+            );
+        }
+        if (targets[i].ntrk < 0.0) {
+            throw std::runtime_error("Ntrk negativo para o bin " + targets[i].label + ".");
+        }
+    }
+
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (targets[i].ntrk > 0.0) continue;
+
+        size_t left = i;
+        while (left > 0 && targets[left].ntrk <= 0.0) --left;
+
+        size_t right = i + 1;
+        while (right < targets.size() && targets[right].ntrk <= 0.0) ++right;
+
+        const bool hasLeft = left < i && targets[left].ntrk > 0.0;
+        const bool hasRight = right < targets.size() && targets[right].ntrk > 0.0;
+        if (!hasLeft || !hasRight) {
+            throw std::runtime_error(
+                "Nao ha bins povoados dos dois lados de " + targets[i].label +
+                " para interpolar Ntrk."
+            );
+        }
+
+        const double fraction =
+            (targets[i].low - targets[left].low) /
+            (targets[right].low - targets[left].low);
+        targets[i].ntrk =
+            targets[left].ntrk + fraction * (targets[right].ntrk - targets[left].ntrk);
+        targets[i].ntrkErr =
+            targets[left].ntrkErr +
+            fraction * (targets[right].ntrkErr - targets[left].ntrkErr);
+
+        std::cerr << "[WARN] " << targets[i].label
+                  << " nao tem eventos; Ntrk interpolado entre "
+                  << targets[left].label << " e " << targets[right].label
+                  << ": " << targets[i].ntrk << " +/- " << targets[i].ntrkErr
+                  << "\n";
+    }
 }
 
 std::map<std::string, NtrkPoint> to_map(const std::vector<NtrkPoint>& rows) {
@@ -511,7 +576,8 @@ int main() {
     std::cout << "============================================================\n";
 
     const auto hiRows = read_ntrk_file(kNtrkHiBinFile, "HIBIN");
-    const auto hfTargets = read_ntrk_file(kNtrkHFFile, "HFSUMET");
+    auto hfTargets = read_ntrk_file(kNtrkHFFile, "HFSUMET");
+    validate_and_fill_hf_targets(hfTargets);
     const auto ntrkByCent = to_map(hiRows);
 
     std::cout << "=== Obtendo estrutura do histograma original ===\n";
